@@ -22,10 +22,10 @@ export interface PdfCandidateRow {
 }
 
 export interface PdfOverallSummary {
-  totalCandidates: number;
   present: number;
   absent: number;
   leave: number;
+  attendancePct: string;
 }
 
 export type PdfReportType = 'daily' | 'monthly' | 'batch' | 'full';
@@ -50,22 +50,26 @@ function toIsoStringSafe(value: unknown): string {
 export function calculateOverallSummary(
   rows: Array<{ present: number; absent: number; leave: number }>
 ): PdfOverallSummary {
-  const initial: PdfOverallSummary = {
-    totalCandidates: 0,
-    present: 0,
-    absent: 0,
-    leave: 0,
-  };
+  const initial = { present: 0, absent: 0, leave: 0 };
 
-  return rows.reduce<PdfOverallSummary>(
+  const totals = rows.reduce(
     (acc, row) => ({
-      totalCandidates: acc.totalCandidates + 1,
       present: acc.present + (Number(row.present) || 0),
       absent: acc.absent + (Number(row.absent) || 0),
       leave: acc.leave + (Number(row.leave) || 0),
     }),
     initial
   );
+
+  const denominator = totals.present + totals.absent + totals.leave;
+  const pct = denominator > 0 ? ((totals.present / denominator) * 100).toFixed(1) : '0.0';
+
+  return {
+    present: totals.present,
+    absent: totals.absent,
+    leave: totals.leave,
+    attendancePct: `${pct}%`,
+  };
 }
 
 function drawReportTitleHeader(
@@ -84,7 +88,7 @@ function drawReportTitleHeader(
     try {
       doc.addImage(settings.logoDataUrl, 'PNG', marginX, 5, 18, 18);
     } catch {
-      // Ignore invalid data URL format
+      // Ignore invalid logo data URL
     }
   }
 
@@ -126,38 +130,38 @@ export function drawOverallSummaryHeader(
   const pageWidth = doc.internal.pageSize.getWidth();
   const marginX = 14;
   const usableWidth = pageWidth - marginX * 2;
-  const boxHeight = 15;
+  const boxHeight = 16;
   const gap = 4;
   const cardWidth = (usableWidth - gap * 3) / 4;
 
   const cards = [
     {
-      label: 'OVERALL CANDIDATES',
-      value: String(summary.totalCandidates),
-      bg: [241, 245, 249] as const,
-      border: [203, 213, 225] as const,
-      text: [15, 23, 42] as const,
-    },
-    {
-      label: 'OVERALL PRESENT (P)',
+      label: 'Present',
       value: String(summary.present),
       bg: [204, 251, 241] as const,
       border: [94, 234, 212] as const,
       text: [15, 118, 110] as const,
     },
     {
-      label: 'OVERALL ABSENT (A)',
+      label: 'Absent',
       value: String(summary.absent),
       bg: [255, 228, 230] as const,
       border: [253, 164, 175] as const,
       text: [190, 18, 60] as const,
     },
     {
-      label: 'OVERALL LEAVE (L)',
+      label: 'Leave',
       value: String(summary.leave),
       bg: [254, 243, 199] as const,
       border: [252, 211, 77] as const,
       text: [180, 83, 9] as const,
+    },
+    {
+      label: 'Attendance %',
+      value: summary.attendancePct,
+      bg: [241, 245, 249] as const,
+      border: [203, 213, 225] as const,
+      text: [15, 23, 42] as const,
     },
   ];
 
@@ -168,19 +172,19 @@ export function drawOverallSummaryHeader(
     doc.setLineWidth(0.4);
     doc.roundedRect(x, startY, cardWidth, boxHeight, 2, 2, 'FD');
 
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
     doc.setTextColor(71, 85, 105);
-    doc.text(card.label, x + 3.5, startY + 5);
+    doc.text(card.label, x + 4, startY + 5.5);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11.5);
+    doc.setFontSize(12);
     doc.setTextColor(card.text[0], card.text[1], card.text[2]);
-    doc.text(card.value, x + 3.5, startY + 12);
+    doc.text(card.value, x + 4, startY + 13);
   });
 
   doc.setTextColor(15, 23, 42);
-  return startY + boxHeight + 5;
+  return startY + boxHeight + 6;
 }
 
 function buildRowsForReport(params: ExportAttendancePdfParams): {
@@ -203,8 +207,7 @@ function buildRowsForReport(params: ExportAttendancePdfParams): {
   } = params;
 
   const monthName = MONTH_NAMES[month] ?? 'Month';
-  const workingDays = getMonthWorkingDays(year, month);
-  const workingDayIsos = workingDays.map((day) => toIsoStringSafe(day));
+  const workingDayIsos = getMonthWorkingDays(year, month).map((day) => toIsoStringSafe(day));
 
   const filteredCandidates =
     selectedBatch !== 'ALL'
@@ -253,9 +256,7 @@ function buildRowsForReport(params: ExportAttendancePdfParams): {
 
     const markedTotal = present + absent + leave;
     const pct =
-      workingDayIsos.length > 0
-        ? `${((present / workingDayIsos.length) * 100).toFixed(1)}%`
-        : '0.0%';
+      markedTotal > 0 ? `${((present / markedTotal) * 100).toFixed(1)}%` : '0.0%';
 
     return {
       sno: i + 1,
@@ -329,7 +330,7 @@ export function exportAttendancePdf(params: ExportAttendancePdfParams): void {
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
       doc.text(
-        `Overall: ${summary.totalCandidates} Candidates | P: ${summary.present} | A: ${summary.absent} | L: ${summary.leave}   •   Page ${data.pageNumber}`,
+        `Present: ${summary.present} | Absent: ${summary.absent} | Leave: ${summary.leave} | Attendance %: ${summary.attendancePct}   •   Page ${data.pageNumber}`,
         14,
         pageHeight - 8
       );
