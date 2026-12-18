@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { BarChart3, CheckSquare, Cloud, CloudOff, Settings, Users } from 'lucide-react';
-import { AttendanceMap, AttendanceStatus, BatchId, BatchLockMap, BatchRecord, Candidate, OrganizationSettings } from './types/attendance';
+import {
+  AttendanceMap,
+  AttendanceStatus,
+  BatchId,
+  BatchLockMap,
+  BatchRecord,
+  Candidate,
+  OrganizationSettings
+} from './types/attendance';
 import { DEFAULT_BATCHES, DEFAULT_SETTINGS, SEED_CANDIDATES } from './data/seedData';
 import { loadRegisterFromCloud, saveRegisterToCloud } from './services/attendanceRepo';
 import { makeKey } from './utils/stats';
@@ -13,6 +21,8 @@ import { CandidatesPage } from './pages/CandidatesPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 type TabId = 'today' | 'reports' | 'candidates' | 'settings';
+
+export type ClearAttendanceRange = { fromDate: string; toDate: string } | 'all';
 
 export const App: React.FC = () => {
   const now = new Date();
@@ -40,11 +50,15 @@ export const App: React.FC = () => {
         setSelectedBatch(res.batches[0].id);
       }
     });
-    return () => { active = false; };
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [selectedBatch]);
 
   useEffect(() => {
-    saveRegisterToCloud({ settings, batches, candidates, attendance, batchLocks }).then((ok) => setCloudSynced(ok));
+    saveRegisterToCloud({ settings, batches, candidates, attendance, batchLocks }).then((ok) =>
+      setCloudSynced(ok)
+    );
   }, [settings, batches, candidates, attendance, batchLocks]);
 
   const handleSetDraftStatus = (candidateId: string, isoDate: string, status: AttendanceStatus) => {
@@ -61,7 +75,9 @@ export const App: React.FC = () => {
     const batchIds = candidates.filter((c) => c.batch === selectedBatch).map((c) => c.id);
     setAttendance((prev) => {
       const next = { ...prev };
-      batchIds.forEach((id) => { next[makeKey(id, isoDate)] = 'P'; });
+      batchIds.forEach((id) => {
+        next[makeKey(id, isoDate)] = 'P';
+      });
       return next;
     });
   };
@@ -78,7 +94,6 @@ export const App: React.FC = () => {
     });
   };
 
-  // Batch CRUD
   const handleAddBatch = (name: string, label: string) => {
     const id = name.trim();
     if (!id || batches.some((b) => b.id.toLowerCase() === id.toLowerCase())) return;
@@ -97,11 +112,13 @@ export const App: React.FC = () => {
     if (selectedBatch === id) setSelectedBatch(remaining[0].id);
   };
 
-  // Candidate CRUD
   const handleAddCandidate = (name: string, batch: BatchId, notes: string) => {
     const id = `${batch.slice(0, 1).toLowerCase()}-${Date.now()}`;
     const nextSno = candidates.filter((c) => c.batch === batch).length + 1;
-    setCandidates((prev) => [...prev, { id, sno: nextSno, name, batch, enrolledDate: toIsoDate(new Date()), notes }]);
+    setCandidates((prev) => [
+      ...prev,
+      { id, sno: nextSno, name, batch, enrolledDate: toIsoDate(new Date()), notes }
+    ]);
   };
 
   const handleUpdateCandidate = (id: string, name: string, batch: BatchId, notes: string) => {
@@ -110,6 +127,37 @@ export const App: React.FC = () => {
 
   const handleRemoveCandidate = (id: string) => {
     setCandidates((prev) => prev.filter((c) => c.id !== id));
+  };
+
+  const handleClearAttendance = (range?: ClearAttendanceRange) => {
+    if (!range || range === 'all') {
+      setAttendance({});
+      setBatchLocks({});
+      return;
+    }
+    const { fromDate, toDate } = range;
+    const shouldKeep = (key: string) => {
+      const [, dateStr] = key.split('|');
+      if (!dateStr) return true;
+      if (fromDate && toDate) return dateStr < fromDate || dateStr > toDate;
+      if (fromDate) return dateStr < fromDate;
+      if (toDate) return dateStr > toDate;
+      return true;
+    };
+    setAttendance((prev) => {
+      const next: AttendanceMap = {};
+      Object.entries(prev).forEach(([key, val]) => {
+        if (shouldKeep(key)) next[key] = val;
+      });
+      return next;
+    });
+    setBatchLocks((prev) => {
+      const next: BatchLockMap = {};
+      Object.entries(prev).forEach(([key, val]) => {
+        if (shouldKeep(key)) next[key] = val;
+      });
+      return next;
+    });
   };
 
   const currentYear = new Date().getFullYear();
@@ -127,9 +175,15 @@ export const App: React.FC = () => {
       <aside className="no-print hidden lg:flex flex-col w-64 shrink-0 bg-slatebrand-900 text-slate-100 p-4 gap-4 sticky top-0 h-screen">
         <div className="flex items-center gap-3 pb-4 border-b border-slate-800">
           {settings.logoDataUrl ? (
-            <img src={settings.logoDataUrl} alt="Logo" className="w-11 h-11 object-contain rounded-xl bg-white p-0.5 shrink-0" />
+            <img
+              src={settings.logoDataUrl}
+              alt="Logo"
+              className="w-11 h-11 object-contain rounded-xl bg-white p-0.5 shrink-0"
+            />
           ) : (
-            <div className="w-11 h-11 rounded-xl bg-teal-600 text-white font-black text-sm flex items-center justify-center shrink-0">LSSC</div>
+            <div className="w-11 h-11 rounded-xl bg-teal-600 text-white font-black text-sm flex items-center justify-center shrink-0">
+              LSSC
+            </div>
           )}
           <div className="min-w-0">
             <p className="font-bold text-sm truncate">LSSC – GIID</p>
@@ -144,7 +198,9 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => setTab(item.id)}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                tab === item.id ? 'bg-teal-600 text-white shadow-sm' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                tab === item.id
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
               {item.icon}
@@ -155,12 +211,18 @@ export const App: React.FC = () => {
 
         <div className="pt-3 border-t border-slate-800 space-y-3">
           <div className="flex items-center gap-2 text-xs text-slate-300">
-            {cloudSynced ? <Cloud className="w-4 h-4 text-teal-400" /> : <CloudOff className="w-4 h-4 text-amber-400" />}
+            {cloudSynced ? (
+              <Cloud className="w-4 h-4 text-teal-400" />
+            ) : (
+              <CloudOff className="w-4 h-4 text-amber-400" />
+            )}
             <span>{cloudSynced ? 'Firebase Synced' : 'Local Cache Mode'}</span>
           </div>
           <InstallAppButton />
           <p className="text-[11px] text-slate-400 leading-snug">
-            Trainer: {settings.trainerName}<br />{settings.contactPhone}
+            Trainer: {settings.trainerName}
+            <br />
+            {settings.contactPhone}
           </p>
         </div>
       </aside>
@@ -170,19 +232,28 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <div className="lg:hidden shrink-0">
               {settings.logoDataUrl ? (
-                <img src={settings.logoDataUrl} alt="Logo" className="w-9 h-9 object-contain rounded-lg border border-slate-200 p-0.5" />
+                <img
+                  src={settings.logoDataUrl}
+                  alt="Logo"
+                  className="w-9 h-9 object-contain rounded-lg border border-slate-200 p-0.5"
+                />
               ) : (
-                <div className="w-9 h-9 rounded-lg bg-teal-700 text-white font-black text-xs flex items-center justify-center">LSSC</div>
+                <div className="w-9 h-9 rounded-lg bg-teal-700 text-white font-black text-xs flex items-center justify-center">
+                  LSSC
+                </div>
               )}
             </div>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">{settings.orgName}</h1>
               <p className="text-[11px] text-slate-500 truncate">
-                {MONTH_NAMES[selectedMonth]} {currentYear} &middot; {workingDayCount} working days &middot; {settings.courseName}
+                {MONTH_NAMES[selectedMonth]} {currentYear} &middot; {workingDayCount} working days &middot;{' '}
+                {settings.courseName}
               </p>
             </div>
           </div>
-          <div className="lg:hidden shrink-0"><InstallAppButton compact /></div>
+          <div className="lg:hidden shrink-0">
+            <InstallAppButton compact />
+          </div>
         </header>
 
         <main className="p-3 sm:p-5 max-w-[1440px] w-full mx-auto flex-1">
@@ -222,7 +293,17 @@ export const App: React.FC = () => {
               onRemoveCandidate={handleRemoveCandidate}
             />
           )}
-          {tab === 'settings' && <SettingsPage settings={settings} onChange={setSettings} />}
+          {tab === 'settings' && (
+            <SettingsPage
+              settings={settings}
+              batches={batches}
+              candidates={candidates}
+              attendance={attendance}
+              batchLocks={batchLocks}
+              onChange={setSettings}
+              onClearAttendance={handleClearAttendance}
+            />
+          )}
           <AppFooter />
         </main>
       </div>
@@ -246,4 +327,4 @@ export const App: React.FC = () => {
   );
 };
 
-export default App;
+
