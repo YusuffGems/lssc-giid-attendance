@@ -65,8 +65,8 @@ export const App: React.FC = () => {
       setSettings(res.settings);
       setBatches(res.batches);
       setCandidates(res.candidates);
-      setAttendance(res.attendance);
-      setBatchLocks(res.batchLocks);
+      setAttendance((prev) => ({ ...prev, ...res.attendance }));
+      setBatchLocks((prev) => ({ ...prev, ...res.batchLocks }));
       setCloudSynced(res.synced);
       hasInitialLoadRef.current = true;
       setSelectedBatch((prev) =>

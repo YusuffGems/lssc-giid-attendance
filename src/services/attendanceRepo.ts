@@ -3,7 +3,6 @@ import {
   getDoc,
   onSnapshot,
   setDoc,
-  updateDoc,
   Firestore,
   Unsubscribe
 } from 'firebase/firestore';
@@ -153,24 +152,17 @@ export async function saveBatchLockEntry(
   value: BatchLockMap[string]
 ): Promise<boolean> {
   try {
-    const ref = getRegisterRef();
-    try {
-      await updateDoc(ref, {
-        [`batchLocks.${key}`]: value,
-        updatedAt: Date.now()
-      });
-      return true;
-    } catch {
-      await setDoc(
-        ref,
-        {
-          batchLocks: { [key]: value },
-          updatedAt: Date.now()
+    await setDoc(
+      getRegisterRef(),
+      {
+        batchLocks: {
+          [key]: value
         },
-        { merge: true }
-      );
-      return true;
-    }
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+    return true;
   } catch (err) {
     console.error('Failed to save batch lock entry:', err);
     return false;
