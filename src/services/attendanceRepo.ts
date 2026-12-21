@@ -1,100 +1,178 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { AttendanceMap, BatchLockMap, BatchRecord, Candidate, OrganizationSettings } from '../types/attendance';
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  setDoc,
+  updateDoc,
+  Firestore,
+  Unsubscribe
+} from 'firebase/firestore';
+import { db } from './firebase';
 import { DEFAULT_BATCHES, DEFAULT_SETTINGS, SEED_CANDIDATES } from '../data/seedData';
-import { db, isFirebaseConfigured } from './firebase';
+import {
+  AttendanceMap,
+  BatchLockMap,
+  BatchRecord,
+  Candidate,
+  OrganizationSettings
+} from '../types/attendance';
 
-const LOCAL_KEYS = {
-  settings: 'lssc_giid_fb_settings_v10',
-  batches: 'lssc_giid_fb_batches_v10',
-  candidates: 'lssc_giid_fb_candidates_v10',
-  attendance: 'lssc_giid_fb_attendance_v10',
-  batchLocks: 'lssc_giid_fb_locks_v10'
-};
-
-const DOC_REF = () => (db ? doc(db, 'lssc_attendance', 'register_live') : null);
-
-export async function loadRegisterFromCloud(): Promise<{
+export interface RegisterPayload {
   settings: OrganizationSettings;
   batches: BatchRecord[];
   candidates: Candidate[];
   attendance: AttendanceMap;
   batchLocks: BatchLockMap;
+}
+
+export interface RegisterLoadResult extends RegisterPayload {
   synced: boolean;
-}> {
-  let settings = DEFAULT_SETTINGS;
-  let batches = DEFAULT_BATCHES;
-  let candidates = SEED_CANDIDATES;
-  let attendance: AttendanceMap = {};
-  let batchLocks: BatchLockMap = {};
+}
 
-  try {
-    const s = localStorage.getItem(LOCAL_KEYS.settings);
-    const b = localStorage.getItem(LOCAL_KEYS.batches);
-    const c = localStorage.getItem(LOCAL_KEYS.candidates);
-    const a = localStorage.getItem(LOCAL_KEYS.attendance);
-    const l = localStorage.getItem(LOCAL_KEYS.batchLocks);
-    if (s) settings = { ...DEFAULT_SETTINGS, ...JSON.parse(s) };
-    if (b) {
-      const parsedB = JSON.parse(b);
-      if (Array.isArray(parsedB) && parsedB.length > 0) batches = parsedB;
-    }
-    if (c) candidates = JSON.parse(c);
-    if (a) attendance = JSON.parse(a);
-    if (l) batchLocks = JSON.parse(l);
-  } catch { /* ignore */ }
+const REGISTER_COLLECTION = 'lssc_attendance';
+const REGISTER_DOC_ID = 'register_live';
 
-  if (!isFirebaseConfigured || !db) {
-    return { settings, batches, candidates, attendance, batchLocks, synced: false };
+function requireDb(): Firestore {
+  if (!db) {
+    throw new Error('Firestore is not initialized.');
   }
+  return db;
+}
 
+function getRegisterRef() {
+  return doc(requireDb(), REGISTER_COLLECTION, REGISTER_DOC_ID);
+}
+
+function normalizeRegisterData(raw: Record<string, unknown> | undefined): RegisterPayload {
+  const data = raw ?? {};
+  const rawBatches = Array.isArray(data.batches) ? (data.batches as BatchRecord[]) : [];
+  const rawCandidates = Array.isArray(data.candidates) ? (data.candidates as Candidate[]) : [];
+
+  return {
+    settings: (data.settings as OrganizationSettings | undefined) ?? DEFAULT_SETTINGS,
+    batches: rawBatches.length > 0 ? rawBatches : DEFAULT_BATCHES,
+    candidates: rawCandidates.length > 0 ? rawCandidates : SEED_CANDIDATES,
+    attendance: (data.attendance as AttendanceMap | undefined) ?? {},
+    batchLocks: (data.batchLocks as BatchLockMap | undefined) ?? {}
+  };
+}
+
+export async function loadRegisterFromCloud(): Promise<RegisterLoadResult> {
   try {
-    const ref = DOC_REF();
-    if (!ref) return { settings, batches, candidates, attendance, batchLocks, synced: false };
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const data = snap.data() as {
-        settings?: OrganizationSettings;
-        batches?: BatchRecord[];
-        candidates?: Candidate[];
-        attendance?: AttendanceMap;
-        batchLocks?: BatchLockMap;
-      };
+    const snap = await getDoc(getRegisterRef());
+    if (!snap.exists()) {
       return {
-        settings: data.settings ? { ...DEFAULT_SETTINGS, ...data.settings } : settings,
-        batches: Array.isArray(data.batches) && data.batches.length > 0 ? data.batches : batches,
-        candidates: Array.isArray(data.candidates) && data.candidates.length > 0 ? data.candidates : candidates,
-        attendance: data.attendance ?? attendance,
-        batchLocks: data.batchLocks ?? batchLocks,
+        settings: DEFAULT_SETTINGS,
+        batches: DEFAULT_BATCHES,
+        candidates: SEED_CANDIDATES,
+        attendance: {},
+        batchLocks: {},
         synced: true
       };
     }
-    await setDoc(ref, { settings, batches, candidates, attendance, batchLocks, updatedAt: new Date().toISOString() });
-    return { settings, batches, candidates, attendance, batchLocks, synced: true };
-  } catch {
-    return { settings, batches, candidates, attendance, batchLocks, synced: false };
+    const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>);
+    return { ...normalized, synced: true };
+  } catch (err) {
+    console.error('Failed to load register from Firestore:', err);
+    return {
+      settings: DEFAULT_SETTINGS,
+      batches: DEFAULT_BATCHES,
+      candidates: SEED_CANDIDATES,
+      attendance: {},
+      batchLocks: {},
+      synced: false
+    };
   }
 }
 
-export async function saveRegisterToCloud(payload: {
-  settings: OrganizationSettings;
-  batches: BatchRecord[];
-  candidates: Candidate[];
-  attendance: AttendanceMap;
-  batchLocks: BatchLockMap;
-}): Promise<boolean> {
-  localStorage.setItem(LOCAL_KEYS.settings, JSON.stringify(payload.settings));
-  localStorage.setItem(LOCAL_KEYS.batches, JSON.stringify(payload.batches));
-  localStorage.setItem(LOCAL_KEYS.candidates, JSON.stringify(payload.candidates));
-  localStorage.setItem(LOCAL_KEYS.attendance, JSON.stringify(payload.attendance));
-  localStorage.setItem(LOCAL_KEYS.batchLocks, JSON.stringify(payload.batchLocks));
-
-  if (!isFirebaseConfigured || !db) return false;
+export async function saveRegisterToCloud(payload: RegisterPayload): Promise<boolean> {
   try {
-    const ref = DOC_REF();
-    if (!ref) return false;
-    await setDoc(ref, { ...payload, updatedAt: new Date().toISOString() }, { merge: true });
+    await setDoc(
+      getRegisterRef(),
+      {
+        settings: payload.settings,
+        batches: payload.batches,
+        candidates: payload.candidates,
+        attendance: payload.attendance,
+        batchLocks: payload.batchLocks,
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
     return true;
-  } catch {
+  } catch (err) {
+    console.error('Failed to save register to Firestore:', err);
+    return false;
+  }
+}
+
+export function subscribeToRegister(
+  onUpdate: (data: RegisterLoadResult) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!db) {
+    return () => {};
+  }
+
+  return onSnapshot(
+    getRegisterRef(),
+    (snap) => {
+      if (!snap.exists()) return;
+      const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>);
+      onUpdate({ ...normalized, synced: true });
+    },
+    (err) => {
+      console.error('Firestore live sync error:', err);
+      onError?.(err);
+    }
+  );
+}
+
+export async function saveAttendanceEntry(
+  key: string,
+  value: AttendanceMap[string]
+): Promise<boolean> {
+  try {
+    await setDoc(
+      getRegisterRef(),
+      {
+        attendance: { [key]: value },
+        updatedAt: Date.now()
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err) {
+    console.error('Failed to save attendance entry:', err);
+    return false;
+  }
+}
+
+export async function saveBatchLockEntry(
+  key: string,
+  value: BatchLockMap[string]
+): Promise<boolean> {
+  try {
+    const ref = getRegisterRef();
+    try {
+      await updateDoc(ref, {
+        [`batchLocks.${key}`]: value,
+        updatedAt: Date.now()
+      });
+      return true;
+    } catch {
+      await setDoc(
+        ref,
+        {
+          batchLocks: { [key]: value },
+          updatedAt: Date.now()
+        },
+        { merge: true }
+      );
+      return true;
+    }
+  } catch (err) {
+    console.error('Failed to save batch lock entry:', err);
     return false;
   }
 }

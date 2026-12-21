@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, CheckSquare, Cloud, CloudOff, Settings, Users } from 'lucide-react';
 import {
   AttendanceMap,
@@ -10,7 +10,13 @@ import {
   OrganizationSettings
 } from './types/attendance';
 import { DEFAULT_BATCHES, DEFAULT_SETTINGS, SEED_CANDIDATES } from './data/seedData';
-import { loadRegisterFromCloud, saveRegisterToCloud } from './services/attendanceRepo';
+import {
+  loadRegisterFromCloud,
+  saveAttendanceEntry,
+  saveBatchLockEntry,
+  saveRegisterToCloud,
+  subscribeToRegister
+} from './services/attendanceRepo';
 import { makeKey } from './utils/stats';
 import { getMonthWorkingDays, MONTH_NAMES, toIsoDate } from './utils/dates';
 import { InstallAppButton } from './components/InstallAppButton';
@@ -36,47 +42,96 @@ export const App: React.FC = () => {
   const [selectedBatch, setSelectedBatch] = useState<BatchId>('Morning');
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
 
+  const hasInitialLoadRef = useRef(false);
+  const skipNextMetaSaveRef = useRef(false);
+
+  const latestStateRef = useRef({
+    settings,
+    batches,
+    candidates,
+    attendance,
+    batchLocks
+  });
+  latestStateRef.current = { settings, batches, candidates, attendance, batchLocks };
+
   useEffect(() => {
     let active = true;
-    loadRegisterFromCloud().then((res) => {
+
+    const applySnapshot = (
+      res: Awaited<ReturnType<typeof loadRegisterFromCloud>>
+    ) => {
       if (!active) return;
+      skipNextMetaSaveRef.current = true;
       setSettings(res.settings);
       setBatches(res.batches);
       setCandidates(res.candidates);
       setAttendance(res.attendance);
       setBatchLocks(res.batchLocks);
       setCloudSynced(res.synced);
-      if (res.batches.length > 0 && !res.batches.some((b) => b.id === selectedBatch)) {
-        setSelectedBatch(res.batches[0].id);
-      }
+      hasInitialLoadRef.current = true;
+      setSelectedBatch((prev) =>
+        res.batches.length > 0 && !res.batches.some((b) => b.id === prev)
+          ? res.batches[0].id
+          : prev
+      );
+    };
+
+    loadRegisterFromCloud().then(applySnapshot);
+
+    const unsubscribe = subscribeToRegister(applySnapshot, () => {
+      if (active) setCloudSynced(false);
     });
+
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, [selectedBatch]);
+  }, []);
 
+  // Sync structural/settings edits (batches, candidates, org settings) after initial load
   useEffect(() => {
-    saveRegisterToCloud({ settings, batches, candidates, attendance, batchLocks }).then((ok) =>
-      setCloudSynced(ok)
-    );
-  }, [settings, batches, candidates, attendance, batchLocks]);
+    if (!hasInitialLoadRef.current) return;
+    if (skipNextMetaSaveRef.current) {
+      skipNextMetaSaveRef.current = false;
+      return;
+    }
 
-  const handleSetDraftStatus = (candidateId: string, isoDate: string, status: AttendanceStatus) => {
+    const current = latestStateRef.current;
+    saveRegisterToCloud({
+      settings,
+      batches,
+      candidates,
+      attendance: current.attendance,
+      batchLocks: current.batchLocks
+    }).then((ok) => setCloudSynced(ok));
+  }, [settings, batches, candidates]);
+
+  const handleSetDraftStatus = (
+    candidateId: string,
+    isoDate: string,
+    status: AttendanceStatus
+  ) => {
     const todayIso = toIsoDate(new Date());
     if (isoDate !== todayIso || !status) return;
     if (batchLocks[`${selectedBatch}|${isoDate}`]) return;
-    setAttendance((prev) => ({ ...prev, [makeKey(candidateId, isoDate)]: status }));
+
+    const key = makeKey(candidateId, isoDate);
+    setAttendance((prev) => ({ ...prev, [key]: status }));
+    saveAttendanceEntry(key, status).then((ok) => setCloudSynced(ok));
   };
 
   const handleMarkAllPresentToday = (isoDate: string) => {
     const todayIso = toIsoDate(new Date());
     if (isoDate !== todayIso) return;
     if (batchLocks[`${selectedBatch}|${isoDate}`]) return;
+
     const batchIds = candidates.filter((c) => c.batch === selectedBatch).map((c) => c.id);
     setAttendance((prev) => {
       const next = { ...prev };
       batchIds.forEach((id) => {
-        next[makeKey(id, isoDate)] = 'P';
+        const key = makeKey(id, isoDate);
+        next[key] = 'P';
+        void saveAttendanceEntry(key, 'P');
       });
       return next;
     });
@@ -88,10 +143,14 @@ export const App: React.FC = () => {
     counts: { present: number; absent: number; leave: number }
   ) => {
     const lockKey = `${batch}|${isoDate}`;
+    if (batchLocks[lockKey]) return;
+
+    const lockValue = { lockedAt: new Date().toISOString(), ...counts };
     setBatchLocks((prev) => {
       if (prev[lockKey]) return prev;
-      return { ...prev, [lockKey]: { lockedAt: new Date().toISOString(), ...counts } };
+      return { ...prev, [lockKey]: lockValue };
     });
+    saveBatchLockEntry(lockKey, lockValue).then((ok) => setCloudSynced(ok));
   };
 
   const handleAddBatch = (name: string, label: string) => {
@@ -130,34 +189,40 @@ export const App: React.FC = () => {
   };
 
   const handleClearAttendance = (range?: ClearAttendanceRange) => {
+    let nextAttendance: AttendanceMap = {};
+    let nextLocks: BatchLockMap = {};
+
     if (!range || range === 'all') {
-      setAttendance({});
-      setBatchLocks({});
-      return;
+      nextAttendance = {};
+      nextLocks = {};
+    } else {
+      const { fromDate, toDate } = range;
+      const shouldKeep = (key: string) => {
+        const [, dateStr] = key.split('|');
+        if (!dateStr) return true;
+        if (fromDate && toDate) return dateStr < fromDate || dateStr > toDate;
+        if (fromDate) return dateStr < fromDate;
+        if (toDate) return dateStr > toDate;
+        return true;
+      };
+
+      Object.entries(attendance).forEach(([key, val]) => {
+        if (shouldKeep(key)) nextAttendance[key] = val;
+      });
+      Object.entries(batchLocks).forEach(([key, val]) => {
+        if (shouldKeep(key)) nextLocks[key] = val;
+      });
     }
-    const { fromDate, toDate } = range;
-    const shouldKeep = (key: string) => {
-      const [, dateStr] = key.split('|');
-      if (!dateStr) return true;
-      if (fromDate && toDate) return dateStr < fromDate || dateStr > toDate;
-      if (fromDate) return dateStr < fromDate;
-      if (toDate) return dateStr > toDate;
-      return true;
-    };
-    setAttendance((prev) => {
-      const next: AttendanceMap = {};
-      Object.entries(prev).forEach(([key, val]) => {
-        if (shouldKeep(key)) next[key] = val;
-      });
-      return next;
-    });
-    setBatchLocks((prev) => {
-      const next: BatchLockMap = {};
-      Object.entries(prev).forEach(([key, val]) => {
-        if (shouldKeep(key)) next[key] = val;
-      });
-      return next;
-    });
+
+    setAttendance(nextAttendance);
+    setBatchLocks(nextLocks);
+    saveRegisterToCloud({
+      settings,
+      batches,
+      candidates,
+      attendance: nextAttendance,
+      batchLocks: nextLocks
+    }).then((ok) => setCloudSynced(ok));
   };
 
   const currentYear = new Date().getFullYear();
@@ -326,5 +391,3 @@ export const App: React.FC = () => {
     </div>
   );
 };
-
-
