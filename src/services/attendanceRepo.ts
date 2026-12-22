@@ -13,6 +13,7 @@ import {
   BatchLockMap,
   BatchRecord,
   Candidate,
+  CenterRecord,
   OrganizationSettings
 } from '../types/attendance';
 
@@ -28,8 +29,23 @@ export interface RegisterLoadResult extends RegisterPayload {
   synced: boolean;
 }
 
-const REGISTER_COLLECTION = 'lssc_attendance';
-const REGISTER_DOC_ID = 'register_live';
+export interface CenterReportBundle {
+  center: CenterRecord;
+  data: RegisterLoadResult;
+}
+
+const COLLECTION = 'lssc_attendance';
+const CENTERS_DOC_ID = 'centers_index';
+
+export const DEFAULT_CENTER: CenterRecord = {
+  id: 'giid-tambaram',
+  name: 'GIID Tambaram',
+  location: 'Tambaram, Chennai',
+  address: 'Tambaram, Chennai, Tamil Nadu',
+  inchargeName: 'Moghanna Priya',
+  inchargePhone: '',
+  createdAt: '2026-12-01'
+};
 
 function requireDb(): Firestore {
   if (!db) {
@@ -38,17 +54,27 @@ function requireDb(): Firestore {
   return db;
 }
 
-function getRegisterRef() {
-  return doc(requireDb(), REGISTER_COLLECTION, REGISTER_DOC_ID);
+function getCentersIndexRef() {
+  return doc(requireDb(), COLLECTION, CENTERS_DOC_ID);
 }
 
-function normalizeRegisterData(raw: Record<string, unknown> | undefined): RegisterPayload {
+function getCenterRef(centerId: string) {
+  return doc(requireDb(), COLLECTION, `center_${centerId}`);
+}
+
+function normalizeRegisterData(
+  raw: Record<string, unknown> | undefined,
+  centerName: string
+): RegisterPayload {
   const data = raw ?? {};
   const rawBatches = Array.isArray(data.batches) ? (data.batches as BatchRecord[]) : [];
   const rawCandidates = Array.isArray(data.candidates) ? (data.candidates as Candidate[]) : [];
 
   return {
-    settings: (data.settings as OrganizationSettings | undefined) ?? DEFAULT_SETTINGS,
+    settings: (data.settings as OrganizationSettings | undefined) ?? {
+      ...DEFAULT_SETTINGS,
+      orgName: `${DEFAULT_SETTINGS.orgName} - ${centerName}`
+    },
     batches: rawBatches.length > 0 ? rawBatches : DEFAULT_BATCHES,
     candidates: rawCandidates.length > 0 ? rawCandidates : SEED_CANDIDATES,
     attendance: (data.attendance as AttendanceMap | undefined) ?? {},
@@ -56,27 +82,86 @@ function normalizeRegisterData(raw: Record<string, unknown> | undefined): Regist
   };
 }
 
-export async function loadRegisterFromCloud(): Promise<RegisterLoadResult> {
+// --- Centers Registry ---
+
+export async function loadCentersFromCloud(): Promise<{ centers: CenterRecord[]; synced: boolean }> {
   try {
-    const snap = await getDoc(getRegisterRef());
+    const snap = await getDoc(getCentersIndexRef());
     if (!snap.exists()) {
+      return { centers: [DEFAULT_CENTER], synced: true };
+    }
+    const data = snap.data();
+    const list = Array.isArray(data.centers) ? (data.centers as CenterRecord[]) : [];
+    return { centers: list.length > 0 ? list : [DEFAULT_CENTER], synced: true };
+  } catch (err) {
+    console.error('Failed to load centers:', err);
+    return { centers: [DEFAULT_CENTER], synced: false };
+  }
+}
+
+export async function saveCentersToCloud(centers: CenterRecord[]): Promise<boolean> {
+  try {
+    await setDoc(getCentersIndexRef(), { centers, updatedAt: Date.now() }, { merge: true });
+    return true;
+  } catch (err) {
+    console.error('Failed to save centers:', err);
+    return false;
+  }
+}
+
+export function subscribeToCenters(
+  onUpdate: (centers: CenterRecord[], synced: boolean) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  return onSnapshot(
+    getCentersIndexRef(),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      const list = Array.isArray(data.centers) ? (data.centers as CenterRecord[]) : [];
+      if (list.length > 0) onUpdate(list, true);
+    },
+    (err) => console.error('Centers live sync error:', err)
+  );
+}
+
+// --- Per-Center Attendance Register ---
+
+export async function loadRegisterFromCloud(
+  centerId: string,
+  centerName: string
+): Promise<RegisterLoadResult> {
+  try {
+    const snap = await getDoc(getCenterRef(centerId));
+    if (!snap.exists()) {
+      // Fallback: check legacy register_live doc for GIID Tambaram so old data is preserved
+      if (centerId === DEFAULT_CENTER.id) {
+        const legacySnap = await getDoc(doc(requireDb(), COLLECTION, 'register_live'));
+        if (legacySnap.exists()) {
+          const normalized = normalizeRegisterData(
+            legacySnap.data() as Record<string, unknown>,
+            centerName
+          );
+          return { ...normalized, synced: true };
+        }
+      }
       return {
-        settings: DEFAULT_SETTINGS,
+        settings: { ...DEFAULT_SETTINGS, orgName: `${DEFAULT_SETTINGS.orgName} - ${centerName}` },
         batches: DEFAULT_BATCHES,
-        candidates: SEED_CANDIDATES,
+        candidates: centerId === DEFAULT_CENTER.id ? SEED_CANDIDATES : [],
         attendance: {},
         batchLocks: {},
         synced: true
       };
     }
-    const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>);
+    const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>, centerName);
     return { ...normalized, synced: true };
   } catch (err) {
     console.error('Failed to load register from Firestore:', err);
     return {
-      settings: DEFAULT_SETTINGS,
+      settings: { ...DEFAULT_SETTINGS, orgName: `${DEFAULT_SETTINGS.orgName} - ${centerName}` },
       batches: DEFAULT_BATCHES,
-      candidates: SEED_CANDIDATES,
+      candidates: [],
       attendance: {},
       batchLocks: {},
       synced: false
@@ -84,10 +169,13 @@ export async function loadRegisterFromCloud(): Promise<RegisterLoadResult> {
   }
 }
 
-export async function saveRegisterToCloud(payload: RegisterPayload): Promise<boolean> {
+export async function saveRegisterToCloud(
+  centerId: string,
+  payload: RegisterPayload
+): Promise<boolean> {
   try {
     await setDoc(
-      getRegisterRef(),
+      getCenterRef(centerId),
       {
         settings: payload.settings,
         batches: payload.batches,
@@ -106,18 +194,17 @@ export async function saveRegisterToCloud(payload: RegisterPayload): Promise<boo
 }
 
 export function subscribeToRegister(
+  centerId: string,
+  centerName: string,
   onUpdate: (data: RegisterLoadResult) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  if (!db) {
-    return () => {};
-  }
-
+  if (!db) return () => {};
   return onSnapshot(
-    getRegisterRef(),
+    getCenterRef(centerId),
     (snap) => {
       if (!snap.exists()) return;
-      const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>);
+      const normalized = normalizeRegisterData(snap.data() as Record<string, unknown>, centerName);
       onUpdate({ ...normalized, synced: true });
     },
     (err) => {
@@ -128,12 +215,13 @@ export function subscribeToRegister(
 }
 
 export async function saveAttendanceEntry(
+  centerId: string,
   key: string,
   value: AttendanceMap[string]
 ): Promise<boolean> {
   try {
     await setDoc(
-      getRegisterRef(),
+      getCenterRef(centerId),
       {
         attendance: { [key]: value },
         updatedAt: Date.now()
@@ -148,16 +236,15 @@ export async function saveAttendanceEntry(
 }
 
 export async function saveBatchLockEntry(
+  centerId: string,
   key: string,
   value: BatchLockMap[string]
 ): Promise<boolean> {
   try {
     await setDoc(
-      getRegisterRef(),
+      getCenterRef(centerId),
       {
-        batchLocks: {
-          [key]: value
-        },
+        batchLocks: { [key]: value },
         updatedAt: Date.now()
       },
       { merge: true }
@@ -167,4 +254,16 @@ export async function saveBatchLockEntry(
     console.error('Failed to save batch lock entry:', err);
     return false;
   }
+}
+
+export async function loadAllCentersRegistersFromCloud(
+  centers: CenterRecord[]
+): Promise<CenterReportBundle[]> {
+  const list = centers.length > 0 ? centers : [DEFAULT_CENTER];
+  return Promise.all(
+    list.map(async (center) => ({
+      center,
+      data: await loadRegisterFromCloud(center.id, center.name)
+    }))
+  );
 }

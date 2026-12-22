@@ -55,3 +55,16 @@ export interface CandidateReportRow {
   candidate: Candidate;
   stats: AttendanceStats;
 }
+
+export interface CenterRecord {
+  id: string;
+  name: string;
+  location: string;
+  address: string;
+  inchargeName: string;
+  inchargePhone?: string;
+  latitude?: number;
+  longitude?: number;
+  geofenceRadiusMeters?: number; // default 100m
+  createdAt: string;
+}

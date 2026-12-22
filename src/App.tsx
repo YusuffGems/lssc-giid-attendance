@@ -1,5 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BarChart3, CheckSquare, Cloud, CloudOff, Settings, Users } from 'lucide-react';
+import {
+  BarChart3,
+  CheckSquare,
+  Cloud,
+  CloudOff,
+  MapPin,
+  Plus,
+  Settings,
+  UserCheck,
+  Users
+} from 'lucide-react';
 import {
   AttendanceMap,
   AttendanceStatus,
@@ -7,18 +17,24 @@ import {
   BatchLockMap,
   BatchRecord,
   Candidate,
+  CenterRecord,
   OrganizationSettings
 } from './types/attendance';
 import { DEFAULT_BATCHES, DEFAULT_SETTINGS, SEED_CANDIDATES } from './data/seedData';
 import {
+  DEFAULT_CENTER,
+  loadCentersFromCloud,
   loadRegisterFromCloud,
   saveAttendanceEntry,
   saveBatchLockEntry,
+  saveCentersToCloud,
   saveRegisterToCloud,
+  subscribeToCenters,
   subscribeToRegister
 } from './services/attendanceRepo';
 import { makeKey } from './utils/stats';
 import { getMonthWorkingDays, MONTH_NAMES, toIsoDate } from './utils/dates';
+import { calculateDistanceMeters, getCurrentGpsPosition } from './utils/geo';
 import { InstallAppButton } from './components/InstallAppButton';
 import { AppFooter } from './components/AppFooter';
 import { TodayAttendancePage } from './pages/TodayAttendancePage';
@@ -30,17 +46,54 @@ type TabId = 'today' | 'reports' | 'candidates' | 'settings';
 
 export type ClearAttendanceRange = { fromDate: string; toDate: string } | 'all';
 
+function getLockStorageKey(centerId: string) {
+  return `lssc_giid_locks_${centerId}_v1`;
+}
+
+function readStoredLocks(centerId: string): BatchLockMap {
+  try {
+    const raw = localStorage.getItem(getLockStorageKey(centerId));
+    return raw ? (JSON.parse(raw) as BatchLockMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredLocks(centerId: string, locks: BatchLockMap): void {
+  try {
+    localStorage.setItem(getLockStorageKey(centerId), JSON.stringify(locks));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const App: React.FC = () => {
   const now = new Date();
   const [tab, setTab] = useState<TabId>('today');
+
+  // Multi-center state
+  const [centers, setCenters] = useState<CenterRecord[]>([DEFAULT_CENTER]);
+  const [selectedCenterId, setSelectedCenterId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('lssc_active_center_id') || DEFAULT_CENTER.id;
+    } catch {
+      return DEFAULT_CENTER.id;
+    }
+  });
+  const activeCenter = centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
+
+  // Per-center register state
   const [settings, setSettings] = useState<OrganizationSettings>(DEFAULT_SETTINGS);
   const [batches, setBatches] = useState<BatchRecord[]>(DEFAULT_BATCHES);
   const [candidates, setCandidates] = useState<Candidate[]>(SEED_CANDIDATES);
   const [attendance, setAttendance] = useState<AttendanceMap>({});
-  const [batchLocks, setBatchLocks] = useState<BatchLockMap>({});
+  const [batchLocks, setBatchLocks] = useState<BatchLockMap>(() =>
+    readStoredLocks(selectedCenterId)
+  );
   const [cloudSynced, setCloudSynced] = useState(false);
   const [selectedBatch, setSelectedBatch] = useState<BatchId>('Morning');
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
+  const [gpsError, setGpsError] = useState<string>('');
 
   const hasInitialLoadRef = useRef(false);
   const skipNextMetaSaveRef = useRef(false);
@@ -55,18 +108,65 @@ export const App: React.FC = () => {
   latestStateRef.current = { settings, batches, candidates, attendance, batchLocks };
 
   useEffect(() => {
+    try {
+      localStorage.setItem('lssc_active_center_id', selectedCenterId);
+    } catch {
+      // ignore
+    }
+    setGpsError('');
+  }, [selectedCenterId]);
+
+  // 1. Load & live-sync centers list across all devices
+  useEffect(() => {
     let active = true;
+
+    loadCentersFromCloud().then((res) => {
+      if (!active) return;
+      setCenters(res.centers);
+      setCloudSynced(res.synced);
+      setSelectedCenterId((prev) =>
+        res.centers.some((c) => c.id === prev) ? prev : res.centers[0].id
+      );
+    });
+
+    const unsubscribe = subscribeToCenters((list, synced) => {
+      if (!active) return;
+      setCenters(list);
+      setCloudSynced(synced);
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // 2. Load & live-sync the active center's register
+  useEffect(() => {
+    let active = true;
+    hasInitialLoadRef.current = false;
+    skipNextMetaSaveRef.current = true;
+
+    setAttendance({});
+    setBatchLocks(readStoredLocks(selectedCenterId));
 
     const applySnapshot = (
       res: Awaited<ReturnType<typeof loadRegisterFromCloud>>
     ) => {
       if (!active) return;
       skipNextMetaSaveRef.current = true;
-      setSettings(res.settings);
+      setSettings({
+        ...res.settings,
+        trainerName: activeCenter.inchargeName || res.settings.trainerName
+      });
       setBatches(res.batches);
       setCandidates(res.candidates);
       setAttendance((prev) => ({ ...prev, ...res.attendance }));
-      setBatchLocks((prev) => ({ ...prev, ...res.batchLocks }));
+      setBatchLocks((prev) => {
+        const merged = { ...prev, ...res.batchLocks };
+        writeStoredLocks(selectedCenterId, merged);
+        return merged;
+      });
       setCloudSynced(res.synced);
       hasInitialLoadRef.current = true;
       setSelectedBatch((prev) =>
@@ -76,19 +176,24 @@ export const App: React.FC = () => {
       );
     };
 
-    loadRegisterFromCloud().then(applySnapshot);
+    loadRegisterFromCloud(selectedCenterId, activeCenter.name).then(applySnapshot);
 
-    const unsubscribe = subscribeToRegister(applySnapshot, () => {
-      if (active) setCloudSynced(false);
-    });
+    const unsubscribe = subscribeToRegister(
+      selectedCenterId,
+      activeCenter.name,
+      applySnapshot,
+      () => {
+        if (active) setCloudSynced(false);
+      }
+    );
 
     return () => {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [selectedCenterId, activeCenter.name, activeCenter.inchargeName]);
 
-  // Sync structural/settings edits (batches, candidates, org settings) after initial load
+  // 3. Sync structural/settings edits for the active center
   useEffect(() => {
     if (!hasInitialLoadRef.current) return;
     if (skipNextMetaSaveRef.current) {
@@ -97,16 +202,107 @@ export const App: React.FC = () => {
     }
 
     const current = latestStateRef.current;
-    saveRegisterToCloud({
+    saveRegisterToCloud(selectedCenterId, {
       settings,
       batches,
       candidates,
       attendance: current.attendance,
       batchLocks: current.batchLocks
     }).then((ok) => setCloudSynced(ok));
-  }, [settings, batches, candidates]);
+  }, [selectedCenterId, settings, batches, candidates]);
 
-  const handleSetDraftStatus = (
+  const verifyWithinCenterRadius = async (): Promise<boolean> => {
+    setGpsError('');
+    if (activeCenter.latitude === undefined || activeCenter.longitude === undefined) {
+      // Center coordinates not configured yet — allow until admin sets lat/lng in Settings
+      return true;
+    }
+
+    try {
+      const pos = await getCurrentGpsPosition();
+      const distance = calculateDistanceMeters(
+        pos.latitude,
+        pos.longitude,
+        activeCenter.latitude,
+        activeCenter.longitude
+      );
+      const maxRadius = activeCenter.geofenceRadiusMeters ?? 100;
+
+      if (distance > maxRadius) {
+        setGpsError(
+          `You are ${Math.round(distance)}m away from ${activeCenter.name}. Attendance can only be marked within ${maxRadius}m of the center.`
+        );
+        return false;
+      }
+      return true;
+    } catch (err) {
+      setGpsError(err instanceof Error ? err.message : 'Unable to verify GPS location.');
+      return false;
+    }
+  };
+
+  const handleAddCenter = () => {
+    const name = window.prompt('Enter Center Name (e.g., GIID Trichy):');
+    if (!name) return;
+    const cleanName = name.trim();
+    const id = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    if (!id) return;
+    if (centers.some((c) => c.id === id)) {
+      setSelectedCenterId(id);
+      return;
+    }
+
+    const location = (window.prompt('Enter City / Location (e.g., Trichy):', '') ?? '').trim();
+    const address =
+      (window.prompt('Enter Full Center Address:', location) ?? '').trim() || location;
+    const inchargeName =
+      (window.prompt('Enter Center Incharge Name:', '') ?? '').trim() || 'Not Assigned';
+
+    const newCenter: CenterRecord = {
+      id,
+      name: cleanName,
+      location: location || 'Tamil Nadu',
+      address: address || 'Tamil Nadu',
+      inchargeName,
+      geofenceRadiusMeters: 100,
+      createdAt: toIsoDate(new Date())
+    };
+
+    const nextCenters = [...centers, newCenter];
+    setCenters(nextCenters);
+    setSelectedCenterId(id);
+    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+  };
+
+  const handleAddCenterFromSettings = (data: Omit<CenterRecord, 'id' | 'createdAt'>) => {
+    const id = data.name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    if (!id || centers.some((c) => c.id === id)) return;
+
+    const newCenter: CenterRecord = {
+      ...data,
+      id,
+      geofenceRadiusMeters: data.geofenceRadiusMeters ?? 100,
+      createdAt: toIsoDate(new Date())
+    };
+    const nextCenters = [...centers, newCenter];
+    setCenters(nextCenters);
+    setSelectedCenterId(id);
+    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+  };
+
+  const handleUpdateCenter = (updated: CenterRecord) => {
+    const nextCenters = centers.map((c) => (c.id === updated.id ? updated : c));
+    setCenters(nextCenters);
+    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+  };
+
+  const handleSetDraftStatus = async (
     candidateId: string,
     isoDate: string,
     status: AttendanceStatus
@@ -114,16 +310,18 @@ export const App: React.FC = () => {
     const todayIso = toIsoDate(new Date());
     if (isoDate !== todayIso || !status) return;
     if (batchLocks[`${selectedBatch}|${isoDate}`]) return;
+    if (!(await verifyWithinCenterRadius())) return;
 
     const key = makeKey(candidateId, isoDate);
     setAttendance((prev) => ({ ...prev, [key]: status }));
-    saveAttendanceEntry(key, status).then((ok) => setCloudSynced(ok));
+    saveAttendanceEntry(selectedCenterId, key, status).then((ok) => setCloudSynced(ok));
   };
 
-  const handleMarkAllPresentToday = (isoDate: string) => {
+  const handleMarkAllPresentToday = async (isoDate: string) => {
     const todayIso = toIsoDate(new Date());
     if (isoDate !== todayIso) return;
     if (batchLocks[`${selectedBatch}|${isoDate}`]) return;
+    if (!(await verifyWithinCenterRadius())) return;
 
     const batchIds = candidates.filter((c) => c.batch === selectedBatch).map((c) => c.id);
     setAttendance((prev) => {
@@ -131,26 +329,29 @@ export const App: React.FC = () => {
       batchIds.forEach((id) => {
         const key = makeKey(id, isoDate);
         next[key] = 'P';
-        void saveAttendanceEntry(key, 'P');
+        void saveAttendanceEntry(selectedCenterId, key, 'P');
       });
       return next;
     });
   };
 
-  const handleSubmitAndLockBatch = (
+  const handleSubmitAndLockBatch = async (
     batch: BatchId,
     isoDate: string,
     counts: { present: number; absent: number; leave: number }
   ) => {
     const lockKey = `${batch}|${isoDate}`;
     if (batchLocks[lockKey]) return;
+    if (!(await verifyWithinCenterRadius())) return;
 
     const lockValue = { lockedAt: new Date().toISOString(), ...counts };
     setBatchLocks((prev) => {
       if (prev[lockKey]) return prev;
-      return { ...prev, [lockKey]: lockValue };
+      const next = { ...prev, [lockKey]: lockValue };
+      writeStoredLocks(selectedCenterId, next);
+      return next;
     });
-    saveBatchLockEntry(lockKey, lockValue).then((ok) => setCloudSynced(ok));
+    saveBatchLockEntry(selectedCenterId, lockKey, lockValue).then((ok) => setCloudSynced(ok));
   };
 
   const handleAddBatch = (name: string, label: string) => {
@@ -216,7 +417,8 @@ export const App: React.FC = () => {
 
     setAttendance(nextAttendance);
     setBatchLocks(nextLocks);
-    saveRegisterToCloud({
+    writeStoredLocks(selectedCenterId, nextLocks);
+    saveRegisterToCloud(selectedCenterId, {
       settings,
       batches,
       candidates,
@@ -256,6 +458,44 @@ export const App: React.FC = () => {
           </div>
         </div>
 
+        {/* Center Switcher + Info */}
+        <div className="space-y-2 pb-3 border-b border-slate-800">
+          <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Active Center
+          </label>
+          <select
+            value={selectedCenterId}
+            onChange={(e) => setSelectedCenterId(e.target.value)}
+            className="w-full rounded-lg bg-slate-800 border border-slate-700 text-white text-xs px-2.5 py-2 focus:outline-none focus:border-teal-500"
+          >
+            {centers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+
+          <div className="rounded-lg bg-slate-800/70 p-2 space-y-1 text-[11px] text-slate-300">
+            <div className="flex items-start gap-1.5">
+              <UserCheck className="w-3.5 h-3.5 text-teal-400 shrink-0 mt-0.5" />
+              <span className="truncate">Incharge: {activeCenter.inchargeName}</span>
+            </div>
+            <div className="flex items-start gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span className="leading-snug">{activeCenter.address || activeCenter.location}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAddCenter}
+            className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 hover:bg-teal-600 text-slate-200 hover:text-white text-xs font-semibold py-1.5 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add New Center</span>
+          </button>
+        </div>
+
         <nav className="flex-1 space-y-1.5">
           {navItems.map((item) => (
             <button
@@ -285,7 +525,7 @@ export const App: React.FC = () => {
           </div>
           <InstallAppButton />
           <p className="text-[11px] text-slate-400 leading-snug">
-            Trainer: {settings.trainerName}
+            Incharge: {activeCenter.inchargeName}
             <br />
             {settings.contactPhone}
           </p>
@@ -293,7 +533,7 @@ export const App: React.FC = () => {
       </aside>
 
       <div className="flex-1 min-w-0 flex flex-col pb-20 lg:pb-6">
-        <header className="bg-white border-b border-slate-200 px-4 py-3 sticky top-0 z-20 flex items-center justify-between gap-3">
+        <header className="bg-white border-b border-slate-200 px-4 py-3 sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
             <div className="lg:hidden shrink-0">
               {settings.logoDataUrl ? (
@@ -309,19 +549,51 @@ export const App: React.FC = () => {
               )}
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">{settings.orgName}</h1>
+              <h1 className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+                {activeCenter.name} &middot; {activeCenter.location}
+              </h1>
               <p className="text-[11px] text-slate-500 truncate">
-                {MONTH_NAMES[selectedMonth]} {currentYear} &middot; {workingDayCount} working days &middot;{' '}
-                {settings.courseName}
+                Incharge: {activeCenter.inchargeName} &middot; {MONTH_NAMES[selectedMonth]} {currentYear}{' '}
+                &middot; {workingDayCount} working days
               </p>
             </div>
           </div>
-          <div className="lg:hidden shrink-0">
-            <InstallAppButton compact />
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex lg:hidden items-center gap-1">
+              <select
+                value={selectedCenterId}
+                onChange={(e) => setSelectedCenterId(e.target.value)}
+                className="rounded-lg bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold px-2 py-1.5"
+              >
+                {centers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleAddCenter}
+                title="Add New Center"
+                className="p-1.5 rounded-lg bg-teal-600 text-white"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="lg:hidden shrink-0">
+              <InstallAppButton compact />
+            </div>
           </div>
         </header>
 
         <main className="p-3 sm:p-5 max-w-[1440px] w-full mx-auto flex-1">
+          {gpsError && (
+            <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+              {gpsError}
+            </div>
+          )}
+
           {tab === 'today' && (
             <TodayAttendancePage
               batches={batches}
@@ -340,9 +612,12 @@ export const App: React.FC = () => {
               year={currentYear}
               selectedMonth={selectedMonth}
               setSelectedMonth={setSelectedMonth}
+              centers={centers}
+              activeCenterId={selectedCenterId}
               batches={batches}
               candidates={candidates}
               attendance={attendance}
+              batchLocks={batchLocks}
               settings={settings}
             />
           )}
@@ -361,11 +636,14 @@ export const App: React.FC = () => {
           {tab === 'settings' && (
             <SettingsPage
               settings={settings}
+              centers={centers}
               batches={batches}
               candidates={candidates}
               attendance={attendance}
               batchLocks={batchLocks}
               onChange={setSettings}
+              onAddCenter={handleAddCenterFromSettings}
+              onUpdateCenter={handleUpdateCenter}
               onClearAttendance={handleClearAttendance}
             />
           )}

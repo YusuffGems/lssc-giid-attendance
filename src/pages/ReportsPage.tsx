@@ -1,250 +1,565 @@
-import React, { useMemo, useState } from 'react';
-import { BarChart3, Calendar, FileDown, Users } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Building2,
+  Download,
+  Filter,
+  Lock,
+  Printer,
+  RotateCcw,
+  Search
+} from 'lucide-react';
 import {
   AttendanceMap,
+  AttendanceStatus,
   BatchId,
+  BatchLockMap,
   BatchRecord,
   Candidate,
-  OrganizationSettings,
+  CenterRecord,
+  OrganizationSettings
 } from '../types/attendance';
-import { MONTH_NAMES, toIsoDate } from '../utils/dates';
+import {
+  CenterReportBundle,
+  loadAllCentersRegistersFromCloud
+} from '../services/attendanceRepo';
 import { makeKey } from '../utils/stats';
-import { exportAttendancePdf, PdfReportType } from '../utils/pdfExport';
+import { getMonthWorkingDays, MONTH_NAMES, toIsoDate } from '../utils/dates';
 
 interface ReportsPageProps {
   year: number;
   selectedMonth: number;
   setSelectedMonth: (month: number) => void;
+  centers?: CenterRecord[];
+  activeCenterId?: string;
   batches: BatchRecord[];
   candidates: Candidate[];
   attendance: AttendanceMap;
+  batchLocks: BatchLockMap;
   settings: OrganizationSettings;
+}
+
+type StatusFilter = 'ALL' | 'P' | 'A' | 'L' | 'UNMARKED';
+type LockFilter = 'ALL' | 'LOCKED' | 'UNLOCKED';
+
+interface FlatReportRow {
+  centerId: string;
+  centerName: string;
+  centerLocation: string;
+  inchargeName: string;
+  candidateId: string;
+  candidateName: string;
+  batchId: BatchId;
+  isoDate: string;
+  status: AttendanceStatus | 'UNMARKED';
+  locked: boolean;
 }
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   year,
   selectedMonth,
   setSelectedMonth,
+  centers = [],
+  activeCenterId = 'giid-tambaram',
   batches,
   candidates,
   attendance,
-  settings,
+  batchLocks,
+  settings
 }) => {
-  const [selectedBatch, setSelectedBatch] = useState<BatchId | 'ALL'>('ALL');
-  const [reportDate, setReportDate] = useState<string>(() => toIsoDate(new Date()));
+  const [allCentersMode, setAllCentersMode] = useState(false);
+  const [centerFilter, setCenterFilter] = useState<string>('ALL');
+  const [batchFilter, setBatchFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
-  const visibleCandidates = useMemo(() => {
-    if (selectedBatch === 'ALL') return candidates;
-    return candidates.filter((c) => c.batch === selectedBatch);
-  }, [candidates, selectedBatch]);
+  const [bundles, setBundles] = useState<CenterReportBundle[]>([]);
+  const [loadingAll, setLoadingAll] = useState(false);
 
-  const overallSummary = useMemo(() => {
-    const prefix = `${year}-${String(selectedMonth + 1).padStart(2, '0')}-`;
-    const allowedIds = new Set(visibleCandidates.map((c) => c.id));
-    let present = 0;
-    let absent = 0;
-    let leave = 0;
+  useEffect(() => {
+    const needsAllCenters = allCentersMode || centerFilter !== 'ALL';
+    if (!needsAllCenters || centers.length === 0) return;
 
-    Object.entries(attendance).forEach(([key, status]) => {
-      const [candidateId, dateStr] = key.split('|');
-      if (!allowedIds.has(candidateId)) return;
-      if (!dateStr || !dateStr.startsWith(prefix)) return;
-      if (status === 'P') present += 1;
-      else if (status === 'A') absent += 1;
-      else if (status === 'L') leave += 1;
-    });
+    let active = true;
+    setLoadingAll(true);
+    loadAllCentersRegistersFromCloud(centers)
+      .then((res) => {
+        if (active) setBundles(res);
+      })
+      .finally(() => {
+        if (active) setLoadingAll(false);
+      });
 
-    return {
-      totalCandidates: visibleCandidates.length,
-      present,
-      absent,
-      leave,
+    return () => {
+      active = false;
     };
-  }, [attendance, selectedMonth, visibleCandidates, year]);
+  }, [allCentersMode, centerFilter, centers, attendance, batchLocks]);
 
-  const handleExportPdf = (reportType: PdfReportType) => {
-    exportAttendancePdf({
-      reportType,
-      settings,
-      batches,
-      candidates,
-      attendance,
-      year,
-      month: selectedMonth,
-      dateIso: reportDate,
-      selectedBatch: reportType === 'full' ? 'ALL' : selectedBatch,
+  const monthDates = useMemo(() => {
+    const days = getMonthWorkingDays(year, selectedMonth) as Array<Date | string>;
+    return days.map((d) => (typeof d === 'string' ? d : toIsoDate(d)));
+  }, [year, selectedMonth]);
+
+  const sourceBundles: CenterReportBundle[] = useMemo(() => {
+    const activeCenter =
+      centers.find((c) => c.id === activeCenterId) ?? {
+        id: activeCenterId,
+        name: settings.orgName,
+        location: 'Tamil Nadu',
+        address: '',
+        inchargeName: settings.trainerName,
+        createdAt: ''
+      };
+
+    const currentBundle: CenterReportBundle = {
+      center: activeCenter,
+      data: {
+        settings,
+        batches,
+        candidates,
+        attendance,
+        batchLocks,
+        synced: true
+      }
+    };
+
+    if (!allCentersMode && centerFilter === 'ALL') {
+      return [currentBundle];
+    }
+
+    if (bundles.length === 0) return [currentBundle];
+
+    return bundles.map((b) =>
+      b.center.id === activeCenterId ? currentBundle : b
+    );
+  }, [
+    allCentersMode,
+    centerFilter,
+    centers,
+    activeCenterId,
+    settings,
+    batches,
+    candidates,
+    attendance,
+    batchLocks,
+    bundles
+  ]);
+
+  const availableBatches = useMemo(() => {
+    const map = new Map<string, string>();
+    sourceBundles.forEach((b) => {
+      if (centerFilter !== 'ALL' && b.center.id !== centerFilter) return;
+      b.data.batches.forEach((batch) => map.set(batch.id, batch.label || batch.name));
     });
+    return Array.from(map.entries());
+  }, [sourceBundles, centerFilter]);
+
+  const rows: FlatReportRow[] = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const out: FlatReportRow[] = [];
+
+    sourceBundles.forEach(({ center, data }) => {
+      if (centerFilter !== 'ALL' && center.id !== centerFilter) return;
+
+      const datesToScan =
+        fromDate || toDate
+          ? Array.from(
+              new Set([
+                ...monthDates,
+                ...Object.keys(data.attendance)
+                  .map((k) => k.split('|')[1])
+                  .filter(Boolean)
+              ])
+            ).filter((d) => {
+              if (fromDate && d < fromDate) return false;
+              if (toDate && d > toDate) return false;
+              return true;
+            })
+          : monthDates;
+
+      data.candidates.forEach((cand) => {
+        if (batchFilter !== 'ALL' && cand.batch !== batchFilter) return;
+        if (
+          q &&
+          !cand.name.toLowerCase().includes(q) &&
+          !center.name.toLowerCase().includes(q) &&
+          !(center.inchargeName || '').toLowerCase().includes(q)
+        ) {
+          return;
+        }
+
+        datesToScan.forEach((isoDate) => {
+          const raw = data.attendance[makeKey(cand.id, isoDate)];
+          const status: AttendanceStatus | 'UNMARKED' = raw || 'UNMARKED';
+          const locked = Boolean(data.batchLocks[`${cand.batch}|${isoDate}`]);
+
+          if (statusFilter !== 'ALL' && status !== statusFilter) return;
+          if (lockFilter === 'LOCKED' && !locked) return;
+          if (lockFilter === 'UNLOCKED' && locked) return;
+
+          out.push({
+            centerId: center.id,
+            centerName: center.name,
+            centerLocation: center.location,
+            inchargeName: center.inchargeName || data.settings.trainerName,
+            candidateId: cand.id,
+            candidateName: cand.name,
+            batchId: cand.batch,
+            isoDate,
+            status,
+            locked
+          });
+        });
+      });
+    });
+
+    return out.sort((a, b) =>
+      a.isoDate === b.isoDate
+        ? a.centerName.localeCompare(b.centerName) || a.candidateName.localeCompare(b.candidateName)
+        : b.isoDate.localeCompare(a.isoDate)
+    );
+  }, [
+    sourceBundles,
+    centerFilter,
+    batchFilter,
+    statusFilter,
+    lockFilter,
+    fromDate,
+    toDate,
+    monthDates,
+    searchQuery
+  ]);
+
+  const summary = useMemo(() => {
+    let p = 0;
+    let a = 0;
+    let l = 0;
+    let u = 0;
+    let lockedCount = 0;
+
+    rows.forEach((r) => {
+      if (r.status === 'P') p += 1;
+      else if (r.status === 'A') a += 1;
+      else if (r.status === 'L') l += 1;
+      else u += 1;
+      if (r.locked) lockedCount += 1;
+    });
+
+    return { total: rows.length, p, a, l, u, lockedCount };
+  }, [rows]);
+
+  const resetFilters = () => {
+    setAllCentersMode(false);
+    setCenterFilter('ALL');
+    setBatchFilter('ALL');
+    setStatusFilter('ALL');
+    setLockFilter('ALL');
+    setFromDate('');
+    setToDate('');
+    setSearchQuery('');
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Date',
+      'Center',
+      'Location',
+      'Incharge',
+      'Batch',
+      'Candidate',
+      'Status',
+      'Locked'
+    ];
+    const lines = [
+      headers.join(','),
+      ...rows.map((r) =>
+        [
+          r.isoDate,
+          r.centerName,
+          r.centerLocation,
+          r.inchargeName,
+          r.batchId,
+          r.candidateName,
+          r.status,
+          r.locked ? 'YES' : 'NO'
+        ]
+          .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+          .join(',')
+      )
+    ];
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `attendance-report-${year}-${selectedMonth + 1}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
-    <div className="space-y-5">
-      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-              <BarChart3 className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Reports &amp; PDF Exports</h2>
-              <p className="text-xs text-slate-500">
-                Every PDF includes Overall Candidate Present, Absent, and Leave totals in the header.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => handleExportPdf('daily')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-            >
-              <FileDown className="w-4 h-4" /> Daily PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => handleExportPdf('monthly')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold"
-            >
-              <FileDown className="w-4 h-4" /> Monthly PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => handleExportPdf('batch')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
-            >
-              <FileDown className="w-4 h-4" /> Batch PDF
-            </button>
-            <button
-              type="button"
-              onClick={() => handleExportPdf('full')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold"
-            >
-              <FileDown className="w-4 h-4" /> Full Report PDF
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+    <div className="space-y-4">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <BarChart3 className="w-5 h-5 text-teal-600" />
           <div>
-            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Month</label>
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(Number(e.target.value))}
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
-            >
-              {MONTH_NAMES.map((name, idx) => (
-                <option key={name} value={idx}>
-                  {name} {year}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Batch Filter</label>
-            <select
-              value={selectedBatch}
-              onChange={(e) => setSelectedBatch(e.target.value as BatchId | 'ALL')}
-              className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
-            >
-              <option value="ALL">All Batches</option>
-              {batches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.label || b.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-600 mb-1">Daily Report Date</label>
-            <div className="relative">
-              <input
-                type="date"
-                value={reportDate}
-                onChange={(e) => setReportDate(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm bg-white"
-              />
-            </div>
+            <h2 className="text-base font-extrabold text-slate-900">
+              Attendance Reports &amp; Multi-Center Filters
+            </h2>
+            <p className="text-xs text-slate-500">
+              {allCentersMode || centerFilter !== 'ALL'
+                ? 'Cross-center report mode'
+                : `Active center: ${settings.orgName}`}{' '}
+              &middot; {MONTH_NAMES[selectedMonth]} {year}
+            </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500">
-              <Users className="w-3.5 h-3.5" /> OVERALL CANDIDATES
-            </div>
-            <p className="text-xl font-extrabold text-slate-900 mt-1">{overallSummary.totalCandidates}</p>
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !allCentersMode;
+              setAllCentersMode(next);
+              if (next) setCenterFilter('ALL');
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold border ${
+              allCentersMode
+                ? 'bg-teal-600 text-white border-teal-600'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <Building2 className="w-4 h-4" />
+            {allCentersMode ? 'All Centers: ON' : 'All Centers'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white px-3 py-2 text-xs font-semibold"
+          >
+            <Download className="w-4 h-4" />
+            Export CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold"
+          >
+            <Printer className="w-4 h-4" />
+            Print / PDF
+          </button>
+        </div>
+      </div>
+
+      <div className="no-print bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider">
+            <Filter className="w-3.5 h-3.5 text-teal-600" />
+            Filters
           </div>
-          <div className="rounded-xl border border-teal-200 bg-teal-50 p-3">
-            <p className="text-[11px] font-bold text-teal-800">OVERALL PRESENT (P)</p>
-            <p className="text-xl font-extrabold text-teal-900 mt-1">{overallSummary.present}</p>
-          </div>
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3">
-            <p className="text-[11px] font-bold text-rose-800">OVERALL ABSENT (A)</p>
-            <p className="text-xl font-extrabold text-rose-900 mt-1">{overallSummary.absent}</p>
-          </div>
-          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
-            <p className="text-[11px] font-bold text-amber-800">OVERALL LEAVE (L)</p>
-            <p className="text-xl font-extrabold text-amber-900 mt-1">{overallSummary.leave}</p>
+          <button
+            type="button"
+            onClick={resetFilters}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Filters
+          </button>
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <select
+            value={centerFilter}
+            onChange={(e) => {
+              setCenterFilter(e.target.value);
+              if (e.target.value !== 'ALL') setAllCentersMode(true);
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+          >
+            <option value="ALL">All Centers</option>
+            {centers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.location})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={batchFilter}
+            onChange={(e) => setBatchFilter(e.target.value)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+          >
+            <option value="ALL">All Batches</option>
+            {availableBatches.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(Number(e.target.value))}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+          >
+            {MONTH_NAMES.map((m, idx) => (
+              <option key={m} value={idx}>
+                {m} {year}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="P">Present (P)</option>
+            <option value="A">Absent (A)</option>
+            <option value="L">Leave (L)</option>
+            <option value="UNMARKED">Unmarked</option>
+          </select>
+
+          <select
+            value={lockFilter}
+            onChange={(e) => setLockFilter(e.target.value as LockFilter)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+          >
+            <option value="ALL">All Lock States</option>
+            <option value="LOCKED">Locked Only</option>
+            <option value="UNLOCKED">Unlocked Only</option>
+          </select>
+
+          <input
+            type="date"
+            value={fromDate}
+            onChange={(e) => setFromDate(e.target.value)}
+            aria-label="From Date"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+          />
+
+          <input
+            type="date"
+            value={toDate}
+            onChange={(e) => setToDate(e.target.value)}
+            aria-label="To Date"
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+          />
+
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search trainee / center / incharge..."
+              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs"
+            />
           </div>
         </div>
-      </section>
+      </div>
 
-      <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between text-xs text-slate-600">
-          <span className="font-bold text-slate-800 flex items-center gap-1.5">
-            <Calendar className="w-4 h-4 text-teal-700" />
-            {MONTH_NAMES[selectedMonth]} {year} Summary ({visibleCandidates.length} trainees)
-          </span>
-          <span>Date: {reportDate}</span>
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        <div className="bg-white rounded-xl border border-slate-200 p-3">
+          <p className="text-[11px] text-slate-500">Rows</p>
+          <p className="text-lg font-extrabold text-slate-900">{summary.total}</p>
         </div>
+        <div className="bg-white rounded-xl border border-emerald-200 p-3">
+          <p className="text-[11px] text-emerald-700">Present (P)</p>
+          <p className="text-lg font-extrabold text-emerald-700">{summary.p}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-rose-200 p-3">
+          <p className="text-[11px] text-rose-700">Absent (A)</p>
+          <p className="text-lg font-extrabold text-rose-700">{summary.a}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-amber-200 p-3">
+          <p className="text-[11px] text-amber-700">Leave (L)</p>
+          <p className="text-lg font-extrabold text-amber-700">{summary.l}</p>
+        </div>
+        <div className="bg-white rounded-xl border border-slate-200 p-3">
+          <p className="text-[11px] text-slate-600">Locked Entries</p>
+          <p className="text-lg font-extrabold text-slate-900">{summary.lockedCount}</p>
+        </div>
+      </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-slate-900 text-white text-xs">
-              <tr>
-                <th className="py-2.5 px-3">S.No</th>
-                <th className="py-2.5 px-3">Candidate</th>
-                <th className="py-2.5 px-3">Batch</th>
-                <th className="py-2.5 px-3 text-center">Today ({reportDate})</th>
-                <th className="py-2.5 px-3 text-center">Present</th>
-                <th className="py-2.5 px-3 text-center">Absent</th>
-                <th className="py-2.5 px-3 text-center">Leave</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {visibleCandidates.map((cand, idx) => {
-                const monthPrefix = `${year}-${String(selectedMonth + 1).padStart(2, '0')}-`;
-                let p = 0;
-                let a = 0;
-                let l = 0;
-                Object.entries(attendance).forEach(([key, status]) => {
-                  if (!key.startsWith(`${cand.id}|`)) return;
-                  const datePart = key.split('|')[1];
-                  if (!datePart || !datePart.startsWith(monthPrefix)) return;
-                  if (status === 'P') p += 1;
-                  else if (status === 'A') a += 1;
-                  else if (status === 'L') l += 1;
-                });
-                const todayStatus = attendance[makeKey(cand.id, reportDate)] || '-';
-
-                return (
-                  <tr key={cand.id} className="hover:bg-slate-50">
-                    <td className="py-2 px-3 text-slate-500">{idx + 1}</td>
-                    <td className="py-2 px-3 font-semibold text-slate-900">{cand.name}</td>
-                    <td className="py-2 px-3 text-slate-600">{cand.batch}</td>
-                    <td className="py-2 px-3 text-center font-bold">{todayStatus}</td>
-                    <td className="py-2 px-3 text-center font-bold text-teal-700">{p}</td>
-                    <td className="py-2 px-3 text-center font-bold text-rose-700">{a}</td>
-                    <td className="py-2 px-3 text-center font-bold text-amber-700">{l}</td>
+      <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        {loadingAll ? (
+          <div className="p-8 text-center text-sm text-slate-500">
+            Loading all centers from Firestore...
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
+                <tr>
+                  <th className="px-3 py-2.5">Date</th>
+                  <th className="px-3 py-2.5">Center</th>
+                  <th className="px-3 py-2.5">Incharge</th>
+                  <th className="px-3 py-2.5">Batch</th>
+                  <th className="px-3 py-2.5">Trainee</th>
+                  <th className="px-3 py-2.5">Status</th>
+                  <th className="px-3 py-2.5">Lock</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                      No records match the selected filters.
+                    </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ) : (
+                  rows.slice(0, 500).map((r, idx) => (
+                    <tr
+                      key={`${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
+                      className="hover:bg-slate-50/70"
+                    >
+                      <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-900">
+                        {r.centerName}{' '}
+                        <span className="text-slate-400 font-normal">({r.centerLocation})</span>
+                      </td>
+                      <td className="px-3 py-2 text-slate-600">{r.inchargeName}</td>
+                      <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
+                      <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full font-bold ${
+                            r.status === 'P'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : r.status === 'A'
+                                ? 'bg-rose-100 text-rose-800'
+                                : r.status === 'L'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2">
+                        {r.locked ? (
+                          <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">
+                            <Lock className="w-3.5 h-3.5" /> Locked
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">Open</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 };
