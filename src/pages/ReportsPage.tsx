@@ -3,6 +3,8 @@ import {
   BarChart3,
   Building2,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Filter,
   Layers,
@@ -10,7 +12,8 @@ import {
   Printer,
   RotateCcw,
   Search,
-  Share2
+  Share2,
+  X
 } from 'lucide-react';
 import {
   AttendanceMap,
@@ -45,7 +48,6 @@ interface ReportsPageProps {
 type StatusFilter = 'ALL' | 'P' | 'A' | 'L' | 'UNMARKED';
 type LockFilter = 'ALL' | 'LOCKED' | 'UNLOCKED';
 type CenterMode = 'ACTIVE' | 'ALL' | 'CUSTOM';
-type BatchMode = 'ALL' | '1' | '2' | '3' | 'CUSTOM';
 
 interface FlatReportRow {
   centerId: string;
@@ -60,6 +62,8 @@ interface FlatReportRow {
   status: AttendanceStatus | 'UNMARKED';
   locked: boolean;
 }
+
+const PAGE_SIZE = 10;
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   year,
@@ -78,7 +82,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [centerMode, setCenterMode] = useState<CenterMode>('ACTIVE');
   const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>([activeCenterId]);
 
-  const [batchMode, setBatchMode] = useState<BatchMode>('ALL');
+  // Empty array = All batches; non-empty = only those selected batches
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -86,6 +90,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [fromDate, setFromDate] = useState<string>(todayIso);
   const [toDate, setToDate] = useState<string>(todayIso);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [currentPage, setCurrentPage] = useState<number>(1);
 
   const [bundles, setBundles] = useState<CenterReportBundle[]>([]);
   const [loadingAll, setLoadingAll] = useState(false);
@@ -207,69 +212,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return Array.from(map.entries());
   }, [sourceBundles]);
 
-  const effectiveBatchSet = useMemo<Set<string> | null>(() => {
-    if (batchMode === 'ALL') return null;
-    if (batchMode === 'CUSTOM') {
-      return selectedBatchIds.length > 0 ? new Set(selectedBatchIds) : null;
-    }
-    const limit = Number(batchMode);
-    if (selectedBatchIds.length > 0) {
-      return new Set(selectedBatchIds.slice(0, limit));
-    }
-    return new Set(availableBatches.slice(0, limit).map(([id]) => id));
-  }, [batchMode, selectedBatchIds, availableBatches]);
+  const effectiveBatchSet = useMemo<Set<string> | null>(
+    () => (selectedBatchIds.length > 0 ? new Set(selectedBatchIds) : null),
+    [selectedBatchIds]
+  );
 
   const batchLabelText = useMemo(() => {
-    if (batchMode === 'ALL') return 'All Batches';
     if (!effectiveBatchSet) return 'All Batches';
-    const labels = Array.from(effectiveBatchSet).map(
-      (id) => availableBatches.find(([bId]) => bId === id)?.[1] || id
-    );
-    return labels.join(', ');
-  }, [batchMode, effectiveBatchSet, availableBatches]);
-
-  const applyBatchPreset = (mode: BatchMode) => {
-    setBatchMode(mode);
-    if (mode === 'ALL') {
-      setSelectedBatchIds([]);
-      return;
-    }
-    if (mode === 'CUSTOM') {
-      if (selectedBatchIds.length === 0) {
-        setSelectedBatchIds(availableBatches.map(([id]) => id));
-      }
-      return;
-    }
-    const limit = Number(mode);
-    setSelectedBatchIds((prev) => {
-      const validPrev = prev.filter((id) => availableBatches.some(([bId]) => bId === id));
-      if (validPrev.length >= limit) return validPrev.slice(0, limit);
-      const missing = availableBatches
-        .map(([id]) => id)
-        .filter((id) => !validPrev.includes(id))
-        .slice(0, limit - validPrev.length);
-      return [...validPrev, ...missing];
-    });
-  };
+    return Array.from(effectiveBatchSet)
+      .map((id) => availableBatches.find(([bId]) => bId === id)?.[1] || id)
+      .join(', ');
+  }, [effectiveBatchSet, availableBatches]);
 
   const toggleBatchItem = (batchId: string) => {
-    const limit =
-      batchMode === '1' ? 1 : batchMode === '2' ? 2 : batchMode === '3' ? 3 : null;
-
-    setSelectedBatchIds((prev) => {
-      const exists = prev.includes(batchId);
-      if (exists) {
-        const next = prev.filter((id) => id !== batchId);
-        if (next.length === 0) setBatchMode('ALL');
-        return next;
-      }
-      if (limit) {
-        const next = [...prev, batchId].slice(-limit);
-        return next;
-      }
-      setBatchMode('CUSTOM');
-      return [...prev, batchId];
-    });
+    setCurrentPage(1);
+    setSelectedBatchIds((prev) =>
+      prev.includes(batchId) ? prev.filter((id) => id !== batchId) : [...prev, batchId]
+    );
   };
 
   const rows: FlatReportRow[] = useMemo(() => {
@@ -300,8 +259,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         if (
           q &&
           !cand.name.toLowerCase().includes(q) &&
-          !center.name.toLowerCase().includes(q) &&
-          !(center.inchargeName || '').toLowerCase().includes(q)
+          !cand.id.toLowerCase().includes(q) &&
+          !center.name.toLowerCase().includes(q)
         ) {
           return;
         }
@@ -350,6 +309,25 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     lockFilter
   ]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    centerMode,
+    selectedCenterIds,
+    selectedBatchIds,
+    statusFilter,
+    lockFilter,
+    fromDate,
+    toDate,
+    selectedMonth,
+    searchQuery
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const paginatedRows = rows.slice(startIndex, startIndex + PAGE_SIZE);
+
   const summary = useMemo(() => {
     let p = 0;
     let a = 0;
@@ -393,13 +371,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const resetToToday = () => {
     setCenterMode('ACTIVE');
     setSelectedCenterIds([activeCenterId]);
-    setBatchMode('ALL');
     setSelectedBatchIds([]);
     setStatusFilter('ALL');
     setLockFilter('ALL');
     setFromDate(todayIso);
     setToDate(todayIso);
     setSearchQuery('');
+    setCurrentPage(1);
   };
 
   const handleExportCsv = () => {
@@ -467,7 +445,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <BarChart3 className="w-5 h-5 text-teal-600" />
           <div>
             <h2 className="text-base font-extrabold text-slate-900">
-              Attendance Reports &amp; Custom Multi-Center / Batch Filters
+              Attendance Reports
             </h2>
             <p className="text-xs text-slate-500">
               Centers: <span className="font-semibold text-slate-800">{headerCentersSummary}</span>{' '}
@@ -612,42 +590,30 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           )}
         </div>
 
-        {/* Batch Selection: All / 1 / 2 / 3 / Custom */}
-        <div className="space-y-2 pt-2 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 mr-1">
-              <Layers className="w-3.5 h-3.5 text-teal-600" />
-              Batches:
-            </span>
-            {(
-              [
-                { id: 'ALL', label: 'All Batches' },
-                { id: '1', label: '1 Batch' },
-                { id: '2', label: '2 Batches' },
-                { id: '3', label: '3 Batches' },
-                { id: 'CUSTOM', label: 'Full Custom' }
-              ] as const
-            ).map((opt) => (
+        {/* Batch Pills Only (select whichever batches you want) */}
+        {availableBatches.length > 0 && (
+          <div className="space-y-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 mr-1">
+                <Layers className="w-3.5 h-3.5 text-teal-600" />
+                Batches:
+              </span>
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => applyBatchPreset(opt.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold border ${
-                  batchMode === opt.id
+                onClick={() => {
+                  setSelectedBatchIds([]);
+                  setCurrentPage(1);
+                }}
+                className={`rounded-full px-3 py-1 text-xs font-semibold border ${
+                  selectedBatchIds.length === 0
                     ? 'bg-teal-600 text-white border-teal-600'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                 }`}
               >
-                {opt.label}
+                All Batches
               </button>
-            ))}
-          </div>
-
-          {availableBatches.length > 0 && (
-            <div className="flex flex-wrap gap-2">
               {availableBatches.map(([batchId, label]) => {
-                const active =
-                  batchMode === 'ALL' || (effectiveBatchSet ? effectiveBatchSet.has(batchId) : false);
+                const active = selectedBatchIds.includes(batchId);
                 return (
                   <button
                     key={batchId}
@@ -665,11 +631,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
-        {/* Month, Status, Lock, Date Range & Search */}
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 pt-2 border-t border-slate-100">
+        {/* Month, Status, Lock & Date Range */}
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5 pt-2 border-t border-slate-100">
           <select
             value={selectedMonth}
             onChange={(e) => {
@@ -708,17 +674,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <option value="LOCKED">Locked Only</option>
             <option value="UNLOCKED">Unlocked Only</option>
           </select>
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search trainee or center..."
-              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs"
-            />
-          </div>
 
           <input
             type="date"
@@ -762,8 +717,37 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {/* Report Table */}
+      {/* Candidate Search + Report Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+        <div className="no-print px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search candidate name, ID, or center..."
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 focus:bg-white pl-9 pr-8 py-2 text-xs font-medium outline-none focus:border-teal-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <p className="text-xs text-slate-500 font-medium">
+            {rows.length === 0
+              ? '0 candidates found'
+              : `Showing ${startIndex + 1}–${Math.min(startIndex + PAGE_SIZE, rows.length)} of ${rows.length}`}
+          </p>
+        </div>
+
         {loadingAll ? (
           <div className="p-8 text-center text-sm text-slate-500">
             Loading selected centers from Firestore...
@@ -776,7 +760,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <th className="px-3 py-2.5">Date</th>
                   <th className="px-3 py-2.5">Center</th>
                   <th className="px-3 py-2.5">Batch</th>
-                  <th className="px-3 py-2.5">Trainee</th>
+                  <th className="px-3 py-2.5">Candidate</th>
                   <th className="px-3 py-2.5">Status</th>
                   <th className="px-3 py-2.5">Lock</th>
                 </tr>
@@ -785,48 +769,94 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 {rows.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
-                      No records match the selected filters.
+                      No records match the selected filters or candidate search.
                     </td>
                   </tr>
                 ) : (
-                  rows.slice(0, 500).map((r, idx) => (
-                    <tr
-                      key={`${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
-                      className="hover:bg-slate-50/70"
-                    >
-                      <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
-                      <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
-                      <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
-                      <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-full font-bold ${
-                            r.status === 'P'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : r.status === 'A'
-                                ? 'bg-rose-100 text-rose-800'
-                                : r.status === 'L'
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {r.status}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2">
-                        {r.locked ? (
-                          <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">
-                            <Lock className="w-3.5 h-3.5" /> Locked
+                  <>
+                    {paginatedRows.map((r, idx) => (
+                      <tr
+                        key={`${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
+                        className="print:hidden hover:bg-slate-50/70"
+                      >
+                        <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
+                        <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
+                        <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
+                        <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full font-bold ${
+                              r.status === 'P'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : r.status === 'A'
+                                  ? 'bg-rose-100 text-rose-800'
+                                  : r.status === 'L'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {r.status}
                           </span>
-                        ) : (
-                          <span className="text-slate-400">Open</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="px-3 py-2">
+                          {r.locked ? (
+                            <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">
+                              <Lock className="w-3.5 h-3.5" /> Locked
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Open</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+
+                    {rows.map((r, idx) => (
+                      <tr
+                        key={`print-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
+                        className="hidden print:table-row"
+                      >
+                        <td className="px-3 py-1.5 font-mono text-slate-700">{r.isoDate}</td>
+                        <td className="px-3 py-1.5 font-semibold text-slate-900">{r.centerName}</td>
+                        <td className="px-3 py-1.5 text-slate-700">{r.batchId}</td>
+                        <td className="px-3 py-1.5 font-medium text-slate-900">{r.candidateName}</td>
+                        <td className="px-3 py-1.5 font-bold">{r.status}</td>
+                        <td className="px-3 py-1.5">{r.locked ? 'Locked' : 'Open'}</td>
+                      </tr>
+                    ))}
+                  </>
                 )}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {rows.length > PAGE_SIZE && (
+          <div className="no-print px-4 py-3 border-t border-slate-100 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-600">
+              Page {safePage} of {totalPages}
+            </span>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <ChevronLeft className="w-4 h-4" />
+                Prev
+              </button>
+
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Next
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
       </div>
