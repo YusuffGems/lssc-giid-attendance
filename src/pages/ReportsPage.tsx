@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Building2,
@@ -10,6 +10,7 @@ import {
   Layers,
   Lock,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Share2,
@@ -67,6 +68,38 @@ interface FlatReportRow {
 }
 
 const PAGE_SIZE = 10;
+const BUNDLE_CACHE_TTL_MS = 60_000;
+const BUNDLE_STORAGE_PREFIX = 'lssc_giid_report_bundle_v1_';
+
+const memoryBundleCache = new Map<string, { fetchedAt: number; bundle: CenterReportBundle }>();
+
+function readCachedBundle(centerId: string, allowExpired = false): CenterReportBundle | null {
+  const mem = memoryBundleCache.get(centerId);
+  if (mem && (allowExpired || Date.now() - mem.fetchedAt < BUNDLE_CACHE_TTL_MS)) {
+    return mem.bundle;
+  }
+  try {
+    const raw = localStorage.getItem(`${BUNDLE_STORAGE_PREFIX}${centerId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { fetchedAt: number; bundle: CenterReportBundle };
+    if (!parsed?.bundle) return null;
+    if (!allowExpired && Date.now() - parsed.fetchedAt >= BUNDLE_CACHE_TTL_MS) return null;
+    memoryBundleCache.set(centerId, parsed);
+    return parsed.bundle;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedBundle(centerId: string, bundle: CenterReportBundle): void {
+  const entry = { fetchedAt: Date.now(), bundle };
+  memoryBundleCache.set(centerId, entry);
+  try {
+    localStorage.setItem(`${BUNDLE_STORAGE_PREFIX}${centerId}`, JSON.stringify(entry));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   year,
@@ -84,24 +117,24 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const [centerMode, setCenterMode] = useState<CenterMode>('ACTIVE');
   const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>([activeCenterId]);
-
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
-  const [batchSearch, setBatchSearch] = useState<string>('');
 
-  // Candidate Report Mode: ALL | INDIVIDUAL only
   const [candidateMode, setCandidateMode] = useState<CandidateMode>('ALL');
   const [individualCandidateId, setIndividualCandidateId] = useState<string>('');
+  const [individualSearch, setIndividualSearch] = useState<string>('');
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
   const [fromDate, setFromDate] = useState<string>(todayIso);
   const [toDate, setToDate] = useState<string>(todayIso);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const deferredSearch = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   const [bundles, setBundles] = useState<CenterReportBundle[]>([]);
   const [loadingAll, setLoadingAll] = useState(false);
-  const fetchedKeyRef = useRef<string>('');
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastFetchedAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (centerMode === 'ACTIVE') {
@@ -109,6 +142,30 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [activeCenterId, centerMode]);
 
+  // Seed from memory/localStorage immediately to avoid Firebase lag
+  useEffect(() => {
+    if (centerMode === 'ACTIVE' || centers.length === 0) return;
+
+    const targetIds =
+      centerMode === 'ALL'
+        ? centers.map((c) => c.id)
+        : selectedCenterIds.filter((id) => id !== activeCenterId);
+
+    const seeded = targetIds
+      .map((id) => readCachedBundle(id, true))
+      .filter((b): b is CenterReportBundle => Boolean(b));
+
+    if (seeded.length > 0) {
+      setBundles((prev) => {
+        const map = new Map<string, CenterReportBundle>();
+        prev.forEach((item) => map.set(item.center.id, item));
+        seeded.forEach((item) => map.set(item.center.id, item));
+        return Array.from(map.values());
+      });
+    }
+  }, [centerMode, selectedCenterIds, centers, activeCenterId]);
+
+  // Fetch from Firestore only when cache is stale or user clicks Sync Cloud
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -119,17 +176,24 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
     if (targetIds.length === 0) return;
 
-    const cacheKey = `${centerMode}:${targetIds.slice().sort().join(',')}`;
-    if (fetchedKeyRef.current === cacheKey && bundles.length > 0) return;
+    const forceRefresh = refreshTick > 0;
+    const allFresh =
+      !forceRefresh &&
+      Date.now() - lastFetchedAtRef.current < BUNDLE_CACHE_TTL_MS &&
+      targetIds.every((id) => Boolean(readCachedBundle(id, false)));
+
+    if (allFresh) return;
 
     let active = true;
-    setLoadingAll(true);
+    const hasAnyCached = targetIds.some((id) => Boolean(readCachedBundle(id, true)));
+    if (!hasAnyCached) setLoadingAll(true);
 
     const centersToFetch = centers.filter((c) => targetIds.includes(c.id));
     loadAllCentersRegistersFromCloud(centersToFetch)
       .then((res) => {
         if (!active) return;
-        fetchedKeyRef.current = cacheKey;
+        lastFetchedAtRef.current = Date.now();
+        res.forEach((item) => writeCachedBundle(item.center.id, item));
         setBundles((prev) => {
           const map = new Map<string, CenterReportBundle>();
           prev.forEach((item) => map.set(item.center.id, item));
@@ -144,7 +208,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return () => {
       active = false;
     };
-  }, [centerMode, selectedCenterIds, centers, activeCenterId, bundles.length]);
+  }, [centerMode, selectedCenterIds, centers, activeCenterId, refreshTick]);
 
   const monthDates = useMemo(() => {
     const days = getMonthWorkingDays(year, selectedMonth) as Array<Date | string>;
@@ -191,7 +255,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       if (id === activeCenterId) {
         result.push(currentBundle);
       } else {
-        const cached = bundles.find((b) => b.center.id === id);
+        const cached = bundles.find((b) => b.center.id === id) ?? readCachedBundle(id, true);
         if (cached) result.push(cached);
       }
     });
@@ -219,20 +283,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return Array.from(map.entries());
   }, [sourceBundles]);
 
-  const filteredBatchPills = useMemo(() => {
-    const q = batchSearch.trim().toLowerCase();
-    if (!q) return availableBatches;
-    return availableBatches.filter(
-      ([id, label]) => id.toLowerCase().includes(q) || label.toLowerCase().includes(q)
-    );
-  }, [availableBatches, batchSearch]);
-
   const effectiveBatchSet = useMemo<Set<string> | null>(
     () => (selectedBatchIds.length > 0 ? new Set(selectedBatchIds) : null),
     [selectedBatchIds]
   );
 
-  // Deduplicated candidates filtered by selected batch(es)
   const batchFilteredCandidates = useMemo(() => {
     const map = new Map<string, { id: string; name: string; batch: string; centerName: string }>();
     sourceBundles.forEach(({ center, data }) => {
@@ -245,6 +300,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     });
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [sourceBundles, effectiveBatchSet]);
+
+  const filteredIndividualCandidates = useMemo(() => {
+    const q = individualSearch.trim().toLowerCase();
+    if (!q) return batchFilteredCandidates;
+    return batchFilteredCandidates.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.batch.toLowerCase().includes(q) ||
+        c.centerName.toLowerCase().includes(q)
+    );
+  }, [batchFilteredCandidates, individualSearch]);
 
   useEffect(() => {
     if (
@@ -290,14 +356,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     setCurrentPage(1);
     if (mode === 'ALL') {
       setIndividualCandidateId('');
+      setIndividualSearch('');
       setStatusFilter('ALL');
     } else {
       setStatusFilter('MARKED');
+      if (fromDate === todayIso && toDate === todayIso) {
+        setFromDate('');
+        setToDate('');
+      }
     }
   };
 
   const rows: FlatReportRow[] = useMemo(() => {
-    const searchTerms = searchQuery
+    const searchTerms = deferredSearch
       .split(',')
       .map((t) => t.trim().toLowerCase())
       .filter(Boolean);
@@ -400,25 +471,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     candidateMode,
     selectedIndividualCandidate,
     effectiveBatchSet,
-    searchQuery,
+    deferredSearch,
     statusFilter,
     lockFilter
-  ]);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [
-    centerMode,
-    selectedCenterIds,
-    selectedBatchIds,
-    candidateMode,
-    individualCandidateId,
-    statusFilter,
-    lockFilter,
-    fromDate,
-    toDate,
-    selectedMonth,
-    searchQuery
   ]);
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
@@ -462,6 +517,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const toggleCustomCenter = (id: string) => {
     setCenterMode('CUSTOM');
+    setCurrentPage(1);
     setSelectedCenterIds((prev) => {
       const exists = prev.includes(id);
       const next = exists ? prev.filter((item) => item !== id) : [...prev, id];
@@ -473,9 +529,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     setCenterMode('ACTIVE');
     setSelectedCenterIds([activeCenterId]);
     setSelectedBatchIds([]);
-    setBatchSearch('');
     setCandidateMode('ALL');
     setIndividualCandidateId('');
+    setIndividualSearch('');
     setStatusFilter('ALL');
     setLockFilter('ALL');
     setFromDate(todayIso);
@@ -485,12 +541,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   };
 
   const handleExportCsv = () => {
-    const metaLines = [
-      `"Report Scope","${reportScopeLabel.replace(/"/g, '""')}"`,
-      `"Batches","${batchLabelText.replace(/"/g, '""')}"`,
-      `"Date Range","${fromDate || 'All'} to ${toDate || 'All'}"`,
-      `"Summary","Total: ${summary.total} | P: ${summary.p} | A: ${summary.a} | L: ${summary.l} | Attendance: ${summary.pct}%"`
-    ];
+    const metaLines = selectedIndividualCandidate
+      ? [
+          `"Candidate","${selectedIndividualCandidate.name.replace(/"/g, '""')}"`,
+          `"Batch","${selectedIndividualCandidate.batch.replace(/"/g, '""')}"`,
+          `"Date Range","${fromDate || 'All'} to ${toDate || 'All'}"`,
+          `"Summary","Total: ${summary.total} | P: ${summary.p} | A: ${summary.a} | L: ${summary.l} | Attendance: ${summary.pct}%"`
+        ]
+      : [];
 
     const headers = ['SL.NO', 'Date', 'Center', 'Batch', 'Candidate', 'Status', 'Locked'];
     const lines = [
@@ -578,13 +636,25 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
+          {centerMode !== 'ACTIVE' && (
+            <button
+              type="button"
+              onClick={() => setRefreshTick((t) => t + 1)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold"
+              title="Refresh cached Firestore center data"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingAll ? 'animate-spin' : ''}`} />
+              Sync Cloud
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white px-3 py-2 text-xs font-semibold"
           >
             <Download className="w-4 h-4" />
-            Export CSV
+            {selectedIndividualCandidate ? 'Export Candidate CSV' : 'Export CSV'}
           </button>
 
           <button
@@ -620,6 +690,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               onClick={() => {
                 setFromDate(todayIso);
                 setToDate(todayIso);
+                setCurrentPage(1);
               }}
               className="rounded-lg bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-xs font-semibold"
             >
@@ -644,6 +715,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               onClick={() => {
                 setCenterMode('ACTIVE');
                 setSelectedCenterIds([activeCenterId]);
+                setCurrentPage(1);
               }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
                 centerMode === 'ACTIVE'
@@ -656,7 +728,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
             <button
               type="button"
-              onClick={() => setCenterMode('ALL')}
+              onClick={() => {
+                setCenterMode('ALL');
+                setCurrentPage(1);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
                 centerMode === 'ALL'
                   ? 'bg-teal-600 text-white border-teal-600'
@@ -669,7 +744,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
             <button
               type="button"
-              onClick={() => setCenterMode('CUSTOM')}
+              onClick={() => {
+                setCenterMode('CUSTOM');
+                setCurrentPage(1);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
                 centerMode === 'CUSTOM'
                   ? 'bg-amber-600 text-white border-amber-600'
@@ -707,37 +785,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           )}
         </div>
 
-        {/* Batch Search + Batch Pills */}
+        {/* Batch Pills */}
         {availableBatches.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600">
+            <div className="flex flex-wrap gap-2">
+              <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 mr-1">
                 <Layers className="w-3.5 h-3.5 text-teal-600" />
                 Batches:
               </span>
-              <div className="relative w-full sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-                <input
-                  type="text"
-                  value={batchSearch}
-                  onChange={(e) => setBatchSearch(e.target.value)}
-                  placeholder="Search batch..."
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50 focus:bg-white pl-8 pr-6 py-1 text-xs outline-none focus:border-teal-500"
-                />
-                {batchSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setBatchSearch('')}
-                    aria-label="Clear batch search"
-                    className="absolute right-2 top-1.5 text-slate-400 hover:text-slate-700"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -752,7 +807,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               >
                 All Batches
               </button>
-              {filteredBatchPills.map(([batchId, label]) => {
+              {availableBatches.map(([batchId, label]) => {
                 const active = selectedBatchIds.includes(batchId);
                 return (
                   <button
@@ -774,8 +829,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
         )}
 
-        {/* Candidate Report Mode: All / Individual */}
-        <div className="space-y-2.5 pt-2 border-t border-slate-100">
+        {/* Candidate Report Mode Switcher + Distinct Individual UI */}
+        <div className="space-y-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -805,23 +860,80 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
 
           {candidateMode === 'INDIVIDUAL' && (
-            <div className="relative max-w-md">
-              <User className="w-3.5 h-3.5 text-teal-600 absolute left-3 top-2.5 pointer-events-none" />
-              <select
-                value={individualCandidateId}
-                onChange={(e) => {
-                  setIndividualCandidateId(e.target.value);
-                  setCurrentPage(1);
-                }}
-                className="w-full rounded-lg border border-teal-300 bg-teal-50/40 pl-8 pr-3 py-2 text-xs font-semibold text-slate-800"
-              >
-                <option value="">-- Select 1 Candidate --</option>
-                {batchFilteredCandidates.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} — {c.batch} ({c.centerName})
-                  </option>
-                ))}
-              </select>
+            <div className="rounded-2xl border border-teal-200 bg-teal-50/50 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <User className="w-4 h-4 text-teal-700" />
+                  <span className="text-xs font-extrabold text-teal-950">
+                    Individual Candidate Selector
+                  </span>
+                  {selectedIndividualCandidate && (
+                    <span className="rounded-full bg-teal-700 text-white px-2.5 py-0.5 text-[11px] font-bold">
+                      {selectedIndividualCandidate.name} · {selectedIndividualCandidate.batch}
+                    </span>
+                  )}
+                </div>
+                {selectedIndividualCandidate && (
+                  <button
+                    type="button"
+                    onClick={() => setIndividualCandidateId('')}
+                    className="text-xs font-semibold text-teal-800 hover:underline"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={individualSearch}
+                  onChange={(e) => setIndividualSearch(e.target.value)}
+                  placeholder="Search candidate by name or batch..."
+                  className="w-full rounded-xl border border-teal-300 bg-white pl-9 pr-8 py-2 text-xs font-medium outline-none focus:border-teal-600"
+                />
+                {individualSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setIndividualSearch('')}
+                    aria-label="Clear candidate search"
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                {filteredIndividualCandidates.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-1">No matching candidate.</p>
+                ) : (
+                  filteredIndividualCandidates.map((c) => {
+                    const active = c.id === individualCandidateId;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setIndividualCandidateId(c.id);
+                          setCurrentPage(1);
+                        }}
+                        className={`rounded-xl px-3 py-1.5 text-xs font-semibold border transition-colors ${
+                          active
+                            ? 'bg-teal-700 text-white border-teal-700 shadow-sm'
+                            : 'bg-white text-slate-800 border-teal-200 hover:bg-teal-100/70'
+                        }`}
+                      >
+                        {c.name}{' '}
+                        <span className={active ? 'text-teal-100' : 'text-slate-500'}>
+                          ({c.batch})
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -831,7 +943,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <input
             type="date"
             value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
+            onChange={(e) => {
+              setFromDate(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="From Date"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
           />
@@ -839,7 +954,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <input
             type="date"
             value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
+            onChange={(e) => {
+              setToDate(e.target.value);
+              setCurrentPage(1);
+            }}
             aria-label="To Date"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
           />
@@ -849,8 +967,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             onChange={(e) => {
               const m = Number(e.target.value);
               setSelectedMonth(m);
-              setFromDate('');
-              setToDate('');
+              setCurrentPage(1);
             }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
           >
@@ -863,7 +980,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as StatusFilter);
+              setCurrentPage(1);
+            }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
           >
             <option value="ALL">All Statuses</option>
@@ -876,7 +996,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
           <select
             value={lockFilter}
-            onChange={(e) => setLockFilter(e.target.value as LockFilter)}
+            onChange={(e) => {
+              setLockFilter(e.target.value as LockFilter);
+              setCurrentPage(1);
+            }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
           >
             <option value="ALL">All Lock States</option>
@@ -974,7 +1097,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                       {candidateMode === 'INDIVIDUAL' && !individualCandidateId
-                        ? 'Select a candidate from the dropdown above to view their report.'
+                        ? 'Select a candidate above to view their report.'
                         : 'No records match the selected filters or search.'}
                     </td>
                   </tr>
