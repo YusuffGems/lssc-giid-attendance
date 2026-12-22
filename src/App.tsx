@@ -67,31 +67,82 @@ function writeStoredLocks(centerId: string, locks: BatchLockMap): void {
   }
 }
 
+function getRegisterCacheKey(centerId: string) {
+  return `lssc_giid_register_${centerId}_v1`;
+}
+
+function readCachedRegister(centerId: string): {
+  settings?: OrganizationSettings;
+  batches?: BatchRecord[];
+  candidates?: Candidate[];
+  attendance?: AttendanceMap;
+} | null {
+  try {
+    const raw = localStorage.getItem(getRegisterCacheKey(centerId));
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedRegister(
+  centerId: string,
+  data: {
+    settings: OrganizationSettings;
+    batches: BatchRecord[];
+    candidates: Candidate[];
+    attendance: AttendanceMap;
+  }
+): void {
+  try {
+    localStorage.setItem(getRegisterCacheKey(centerId), JSON.stringify(data));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getInitialCenterId(): string {
+  try {
+    return localStorage.getItem('lssc_active_center_id') || DEFAULT_CENTER.id;
+  } catch {
+    return DEFAULT_CENTER.id;
+  }
+}
+
 export const App: React.FC = () => {
   const now = new Date();
   const [tab, setTab] = useState<TabId>('today');
 
   // Multi-center state
   const [centers, setCenters] = useState<CenterRecord[]>([DEFAULT_CENTER]);
-  const [selectedCenterId, setSelectedCenterId] = useState<string>(() => {
-    try {
-      return localStorage.getItem('lssc_active_center_id') || DEFAULT_CENTER.id;
-    } catch {
-      return DEFAULT_CENTER.id;
-    }
-  });
+  const [selectedCenterId, setSelectedCenterId] = useState<string>(getInitialCenterId);
   const activeCenter = centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
 
-  // Per-center register state
-  const [settings, setSettings] = useState<OrganizationSettings>(DEFAULT_SETTINGS);
-  const [batches, setBatches] = useState<BatchRecord[]>(DEFAULT_BATCHES);
-  const [candidates, setCandidates] = useState<Candidate[]>(SEED_CANDIDATES);
-  const [attendance, setAttendance] = useState<AttendanceMap>({});
+  // Per-center register state initialized from localStorage cache for instant load
+  const initialCache = readCachedRegister(selectedCenterId);
+  const [settings, setSettings] = useState<OrganizationSettings>(
+    initialCache?.settings ?? DEFAULT_SETTINGS
+  );
+  const [batches, setBatches] = useState<BatchRecord[]>(
+    initialCache?.batches && initialCache.batches.length > 0
+      ? initialCache.batches
+      : DEFAULT_BATCHES
+  );
+  const [candidates, setCandidates] = useState<Candidate[]>(
+    initialCache?.candidates && initialCache.candidates.length > 0
+      ? initialCache.candidates
+      : SEED_CANDIDATES
+  );
+  const [attendance, setAttendance] = useState<AttendanceMap>(
+    initialCache?.attendance ?? {}
+  );
   const [batchLocks, setBatchLocks] = useState<BatchLockMap>(() =>
     readStoredLocks(selectedCenterId)
   );
   const [cloudSynced, setCloudSynced] = useState(false);
-  const [selectedBatch, setSelectedBatch] = useState<BatchId>('Morning');
+  const [selectedBatch, setSelectedBatch] = useState<BatchId>(
+    initialCache?.batches?.[0]?.id ?? 'Morning'
+  );
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
   const [gpsError, setGpsError] = useState<string>('');
 
@@ -147,7 +198,14 @@ export const App: React.FC = () => {
     hasInitialLoadRef.current = false;
     skipNextMetaSaveRef.current = true;
 
-    setAttendance({});
+    // Immediately show cached data for this center while Firestore responds
+    const cached = readCachedRegister(selectedCenterId);
+    if (cached) {
+      if (cached.settings) setSettings(cached.settings);
+      if (cached.batches?.length) setBatches(cached.batches);
+      if (cached.candidates?.length) setCandidates(cached.candidates);
+      if (cached.attendance) setAttendance(cached.attendance);
+    }
     setBatchLocks(readStoredLocks(selectedCenterId));
 
     const applySnapshot = (
@@ -155,13 +213,23 @@ export const App: React.FC = () => {
     ) => {
       if (!active) return;
       skipNextMetaSaveRef.current = true;
-      setSettings({
+      const nextSettings: OrganizationSettings = {
         ...res.settings,
         trainerName: activeCenter.inchargeName || res.settings.trainerName
-      });
+      };
+      setSettings(nextSettings);
       setBatches(res.batches);
       setCandidates(res.candidates);
-      setAttendance((prev) => ({ ...prev, ...res.attendance }));
+      setAttendance((prev) => {
+        const merged = { ...prev, ...res.attendance };
+        writeCachedRegister(selectedCenterId, {
+          settings: nextSettings,
+          batches: res.batches,
+          candidates: res.candidates,
+          attendance: merged
+        });
+        return merged;
+      });
       setBatchLocks((prev) => {
         const merged = { ...prev, ...res.batchLocks };
         writeStoredLocks(selectedCenterId, merged);
@@ -202,6 +270,12 @@ export const App: React.FC = () => {
     }
 
     const current = latestStateRef.current;
+    writeCachedRegister(selectedCenterId, {
+      settings,
+      batches,
+      candidates,
+      attendance: current.attendance
+    });
     saveRegisterToCloud(selectedCenterId, {
       settings,
       batches,
@@ -214,7 +288,6 @@ export const App: React.FC = () => {
   const verifyWithinCenterRadius = async (): Promise<boolean> => {
     setGpsError('');
     if (activeCenter.latitude === undefined || activeCenter.longitude === undefined) {
-      // Center coordinates not configured yet — allow until admin sets lat/lng in Settings
       return true;
     }
 
@@ -313,7 +386,16 @@ export const App: React.FC = () => {
     if (!(await verifyWithinCenterRadius())) return;
 
     const key = makeKey(candidateId, isoDate);
-    setAttendance((prev) => ({ ...prev, [key]: status }));
+    setAttendance((prev) => {
+      const next = { ...prev, [key]: status };
+      writeCachedRegister(selectedCenterId, {
+        settings,
+        batches,
+        candidates,
+        attendance: next
+      });
+      return next;
+    });
     saveAttendanceEntry(selectedCenterId, key, status).then((ok) => setCloudSynced(ok));
   };
 
@@ -330,6 +412,12 @@ export const App: React.FC = () => {
         const key = makeKey(id, isoDate);
         next[key] = 'P';
         void saveAttendanceEntry(selectedCenterId, key, 'P');
+      });
+      writeCachedRegister(selectedCenterId, {
+        settings,
+        batches,
+        candidates,
+        attendance: next
       });
       return next;
     });
@@ -418,6 +506,12 @@ export const App: React.FC = () => {
     setAttendance(nextAttendance);
     setBatchLocks(nextLocks);
     writeStoredLocks(selectedCenterId, nextLocks);
+    writeCachedRegister(selectedCenterId, {
+      settings,
+      batches,
+      candidates,
+      attendance: nextAttendance
+    });
     saveRegisterToCloud(selectedCenterId, {
       settings,
       batches,
