@@ -68,7 +68,7 @@ interface FlatReportRow {
 }
 
 const PAGE_SIZE = 10;
-const BUNDLE_CACHE_TTL_MS = 60_000;
+const BUNDLE_CACHE_TTL_MS = 30_000;
 const BUNDLE_STORAGE_PREFIX = 'lssc_giid_report_bundle_v1_';
 
 const memoryBundleCache = new Map<string, { fetchedAt: number; bundle: CenterReportBundle }>();
@@ -125,8 +125,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  // Always default to today's report; user can customize From/To whenever needed
+  const [fromDate, setFromDate] = useState<string>(todayIso);
+  const [toDate, setToDate] = useState<string>(todayIso);
+  const [customRangeActive, setCustomRangeActive] = useState<boolean>(false);
+
   const [searchQuery, setSearchQuery] = useState<string>('');
   const deferredSearch = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -142,6 +145,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [activeCenterId, centerMode]);
 
+  // Seed cached center bundles immediately so switching modes never blanks out
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -164,6 +168,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [centerMode, selectedCenterIds, centers, activeCenterId]);
 
+  // Automatic background sync on changes + manual Sync Cloud trigger
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -206,7 +211,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return () => {
       active = false;
     };
-  }, [centerMode, selectedCenterIds, centers, activeCenterId, refreshTick]);
+  }, [centerMode, selectedCenterIds, centers, activeCenterId, refreshTick, attendance, batchLocks]);
 
   const monthDates = useMemo(() => {
     const days = getMonthWorkingDays(year, selectedMonth) as Array<Date | string>;
@@ -371,19 +376,18 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         .map((k) => k.split('|')[1])
         .filter((d): d is string => Boolean(d));
 
-      const allCandidateDates = Array.from(new Set([...monthDates, ...attendanceDates]));
+      const effectiveFrom = customRangeActive ? fromDate : todayIso;
+      const effectiveTo = customRangeActive ? toDate : todayIso;
 
-      const hasDateRange = Boolean(fromDate || toDate);
-      const datesToScan = hasDateRange
-        ? allCandidateDates.filter((d) => {
-            if (fromDate && d < fromDate) return false;
-            if (toDate && d > toDate) return false;
-            return true;
-          })
-        : allCandidateDates.filter((d) => {
-            const [y, m] = d.split('-').map(Number);
-            return y === year && m === selectedMonth + 1;
-          });
+      const allCandidateDates = Array.from(new Set([...monthDates, ...attendanceDates]));
+      const datesToScan =
+        effectiveFrom || effectiveTo
+          ? allCandidateDates.filter((d) => {
+              if (effectiveFrom && d < effectiveFrom) return false;
+              if (effectiveTo && d > effectiveTo) return false;
+              return true;
+            })
+          : [todayIso];
 
       data.candidates.forEach((cand) => {
         if (candidateMode === 'INDIVIDUAL') {
@@ -454,11 +458,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     );
   }, [
     sourceBundles,
+    customRangeActive,
     fromDate,
     toDate,
+    todayIso,
     monthDates,
-    year,
-    selectedMonth,
     candidateMode,
     selectedIndividualCandidate,
     effectiveBatchSet,
@@ -525,18 +529,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     setIndividualSearch('');
     setStatusFilter('ALL');
     setLockFilter('ALL');
+    setCustomRangeActive(false);
     setFromDate(todayIso);
     setToDate(todayIso);
     setSearchQuery('');
     setCurrentPage(1);
   };
 
+  const activeRangeLabel = customRangeActive
+    ? `${fromDate || 'Start'} → ${toDate || 'End'}`
+    : `Today (${todayIso})`;
+
   const handleExportCsv = () => {
     const metaLines = selectedIndividualCandidate
       ? [
           `"Candidate","${selectedIndividualCandidate.name.replace(/"/g, '""')}"`,
           `"Batch","${selectedIndividualCandidate.batch.replace(/"/g, '""')}"`,
-          `"Date Range","${fromDate || 'All'} to ${toDate || 'All'}"`,
+          `"Date Range","${activeRangeLabel}"`,
           `"Summary","Total: ${summary.total} | P: ${summary.p} | A: ${summary.a} | L: ${summary.l} | Attendance: ${summary.pct}%"`
         ]
       : [];
@@ -559,7 +568,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     const prefix = selectedIndividualCandidate
       ? `attendance-${selectedIndividualCandidate.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
       : 'attendance-all-candidates';
-    link.download = `${prefix}-${fromDate || todayIso}-to-${toDate || todayIso}.csv`;
+    link.download = `${prefix}-${customRangeActive ? `${fromDate}-to-${toDate}` : todayIso}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -568,7 +577,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     const title = `Attendance Report — ${reportScopeLabel}`;
     const text = [
       title,
-      `Date: ${fromDate || 'All'} to ${toDate || 'All'}`,
+      `Date: ${activeRangeLabel}`,
       `Centers: ${headerCentersSummary}`,
       `Batches: ${batchLabelText}`,
       `Total: ${summary.total} | P: ${summary.p} | A: ${summary.a} | L: ${summary.l} | Attendance: ${summary.pct}% | Locked: ${summary.lockedCount}`
@@ -598,8 +607,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           {settings.orgName} — {reportScopeLabel}
         </h1>
         <p className="text-xs text-slate-700 mt-1">
-          Date Range: {fromDate || 'All'} to {toDate || 'All'} &middot; Batches: {batchLabelText} &middot;
-          P: {summary.p} | A: {summary.a} | L: {summary.l} | Attendance: {summary.pct}%
+          Date: {activeRangeLabel} &middot; Batches: {batchLabelText} &middot; P: {summary.p} | A:{' '}
+          {summary.a} | L: {summary.l} | Attendance: {summary.pct}%
         </p>
         <p className="text-xs text-slate-700 mt-0.5">{headerCentersSummary}</p>
       </div>
@@ -615,13 +624,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               Centers: <span className="font-semibold text-slate-800">{headerCentersSummary}</span>{' '}
               &middot; Batches:{' '}
               <span className="font-semibold text-slate-800">{batchLabelText}</span> &middot; Date:{' '}
-              <span className="font-semibold text-slate-800">
-                {fromDate && toDate
-                  ? fromDate === toDate
-                    ? fromDate
-                    : `${fromDate} → ${toDate}`
-                  : `${MONTH_NAMES[selectedMonth]} ${year}`}
-              </span>
+              <span className="font-semibold text-slate-800">{activeRangeLabel}</span> &middot; Auto-Sync
             </p>
           </div>
         </div>
@@ -681,13 +684,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <button
               type="button"
               onClick={() => {
+                setCustomRangeActive(false);
                 setFromDate(todayIso);
                 setToDate(todayIso);
                 setCurrentPage(1);
               }}
               className="rounded-lg bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-xs font-semibold"
             >
-              Today ({todayIso})
+              Same Day ({todayIso})
             </button>
             <button
               type="button"
@@ -931,9 +935,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5 pt-2 border-t border-slate-100">
           <input
             type="date"
-            value={fromDate}
+            value={customRangeActive ? fromDate : todayIso}
             onChange={(e) => {
+              setCustomRangeActive(true);
               setFromDate(e.target.value);
+              if (!toDate) setToDate(e.target.value);
               setCurrentPage(1);
             }}
             aria-label="From Date"
@@ -942,9 +948,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
           <input
             type="date"
-            value={toDate}
+            value={customRangeActive ? toDate : todayIso}
             onChange={(e) => {
+              setCustomRangeActive(true);
               setToDate(e.target.value);
+              if (!fromDate) setFromDate(e.target.value);
               setCurrentPage(1);
             }}
             aria-label="To Date"
@@ -954,8 +962,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           <select
             value={selectedMonth}
             onChange={(e) => {
-              const m = Number(e.target.value);
-              setSelectedMonth(m);
+              setSelectedMonth(Number(e.target.value));
               setCurrentPage(1);
             }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
