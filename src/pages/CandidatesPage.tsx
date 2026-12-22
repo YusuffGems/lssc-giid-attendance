@@ -106,8 +106,9 @@ export const CandidatesPage: React.FC<CandidatesPageProps> = ({
         </form>
 
         <div className="flex flex-wrap gap-2 pt-1">
-          {batches.map((b) => (
+          {batches.map((b, idx) => (
             <div key={b.id} className="border border-slate-200 bg-slate-50 rounded-xl px-3 py-2 flex items-center gap-2 text-xs">
+              <span className="font-mono font-bold text-slate-500">{idx + 1}.</span>
               {editingBatchId === b.id ? (
                 <>
                   <input value={editBatchName} onChange={(e) => setEditBatchName(e.target.value)} className="border rounded px-1.5 py-0.5 w-24" />
@@ -159,7 +160,7 @@ export const CandidatesPage: React.FC<CandidatesPageProps> = ({
         <table className="min-w-full text-sm">
           <thead className="bg-slatebrand-900 text-white text-xs">
             <tr>
-              <th className="px-3 py-2.5 text-left">#</th>
+              <th className="px-3 py-2.5 text-left w-16">SL.NO</th>
               <th className="px-3 py-2.5 text-left">Name</th>
               <th className="px-3 py-2.5 text-left">Batch</th>
               <th className="px-3 py-2.5 text-left">Enrolled</th>
@@ -172,7 +173,7 @@ export const CandidatesPage: React.FC<CandidatesPageProps> = ({
               const isEditing = editingId === c.id;
               return (
                 <tr key={c.id} className="border-t border-slate-100 even:bg-slate-50">
-                  <td className="px-3 py-2">{idx + 1}</td>
+                  <td className="px-3 py-2 font-mono font-semibold text-slate-600">{idx + 1}</td>
                   <td className="px-3 py-2 font-semibold">
                     {isEditing ? (
                       <input value={editName} onChange={(e) => setEditName(e.target.value)} className="border rounded-lg px-2 py-1 text-xs w-full" />

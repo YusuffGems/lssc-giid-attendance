@@ -82,7 +82,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [centerMode, setCenterMode] = useState<CenterMode>('ACTIVE');
   const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>([activeCenterId]);
 
-  // Empty array = All batches; non-empty = only those selected batches
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -381,11 +380,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   };
 
   const handleExportCsv = () => {
-    const headers = ['Date', 'Center', 'Batch', 'Candidate', 'Status', 'Locked'];
+    const headers = ['SL.NO', 'Date', 'Center', 'Batch', 'Candidate', 'Status', 'Locked'];
     const lines = [
       headers.join(','),
-      ...rows.map((r) =>
-        [r.isoDate, r.centerName, r.batchId, r.candidateName, r.status, r.locked ? 'YES' : 'NO']
+      ...rows.map((r, idx) =>
+        [idx + 1, r.isoDate, r.centerName, r.batchId, r.candidateName, r.status, r.locked ? 'YES' : 'NO']
           .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
           .join(',')
       )
@@ -590,7 +589,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           )}
         </div>
 
-        {/* Batch Pills Only (select whichever batches you want) */}
+        {/* Batch Pills Only */}
         {availableBatches.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
             <div className="flex flex-wrap items-center gap-2">
@@ -757,6 +756,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
                 <tr>
+                  <th className="px-3 py-2.5 w-14">SL.NO</th>
                   <th className="px-3 py-2.5">Date</th>
                   <th className="px-3 py-2.5">Center</th>
                   <th className="px-3 py-2.5">Batch</th>
@@ -768,7 +768,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                       No records match the selected filters or candidate search.
                     </td>
                   </tr>
@@ -779,6 +779,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         key={`${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
                         className="print:hidden hover:bg-slate-50/70"
                       >
+                        <td className="px-3 py-2 font-mono font-semibold text-slate-500">
+                          {startIndex + idx + 1}
+                        </td>
                         <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
                         <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
                         <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
@@ -815,6 +818,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                         key={`print-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
                         className="hidden print:table-row"
                       >
+                        <td className="px-3 py-1.5 font-mono text-slate-600">{idx + 1}</td>
                         <td className="px-3 py-1.5 font-mono text-slate-700">{r.isoDate}</td>
                         <td className="px-3 py-1.5 font-semibold text-slate-900">{r.centerName}</td>
                         <td className="px-3 py-1.5 text-slate-700">{r.batchId}</td>
