@@ -125,8 +125,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
-  const [fromDate, setFromDate] = useState<string>(todayIso);
-  const [toDate, setToDate] = useState<string>(todayIso);
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const deferredSearch = useDeferredValue(searchQuery);
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -142,7 +142,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [activeCenterId, centerMode]);
 
-  // Seed from memory/localStorage immediately to avoid Firebase lag
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -165,7 +164,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [centerMode, selectedCenterIds, centers, activeCenterId]);
 
-  // Fetch from Firestore only when cache is stale or user clicks Sync Cloud
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -357,13 +355,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     if (mode === 'ALL') {
       setIndividualCandidateId('');
       setIndividualSearch('');
-      setStatusFilter('ALL');
-    } else {
-      setStatusFilter('MARKED');
-      if (fromDate === todayIso && toDate === todayIso) {
-        setFromDate('');
-        setToDate('');
-      }
     }
   };
 
@@ -602,7 +593,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Print/PDF Header ONLY */}
       <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-3">
         <h1 className="text-lg font-extrabold text-slate-900">
           {settings.orgName} — {reportScopeLabel}
@@ -614,7 +604,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         <p className="text-xs text-slate-700 mt-0.5">{headerCentersSummary}</p>
       </div>
 
-      {/* Toolbar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <BarChart3 className="w-5 h-5 text-teal-600 shrink-0" />
@@ -627,9 +616,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               &middot; Batches:{' '}
               <span className="font-semibold text-slate-800">{batchLabelText}</span> &middot; Date:{' '}
               <span className="font-semibold text-slate-800">
-                {fromDate === toDate
-                  ? fromDate || todayIso
-                  : `${fromDate || 'Start'} → ${toDate || 'End'}`}
+                {fromDate && toDate
+                  ? fromDate === toDate
+                    ? fromDate
+                    : `${fromDate} → ${toDate}`
+                  : `${MONTH_NAMES[selectedMonth]} ${year}`}
               </span>
             </p>
           </div>
@@ -639,9 +630,12 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           {centerMode !== 'ACTIVE' && (
             <button
               type="button"
-              onClick={() => setRefreshTick((t) => t + 1)}
+              onClick={() => {
+                lastFetchedAtRef.current = 0;
+                setRefreshTick((t) => t + 1);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 px-3 py-2 text-xs font-semibold"
-              title="Refresh cached Firestore center data"
+              title="Force reload from Firestore"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingAll ? 'animate-spin' : ''}`} />
               Sync Cloud
@@ -677,7 +671,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {/* Filters Bar */}
       <div className="no-print bg-white rounded-2xl border border-slate-200 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider">
@@ -707,7 +700,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
         </div>
 
-        {/* Center Selection */}
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -785,7 +777,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           )}
         </div>
 
-        {/* Batch Pills */}
         {availableBatches.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-slate-100">
             <div className="flex flex-wrap gap-2">
@@ -829,7 +820,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
         )}
 
-        {/* Candidate Report Mode Switcher + Distinct Individual UI */}
         <div className="space-y-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -938,7 +928,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           )}
         </div>
 
-        {/* Date Range, Month, Status & Lock */}
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5 pt-2 border-t border-slate-100">
           <input
             type="date"
@@ -1009,7 +998,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {/* Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
         <div className="bg-white rounded-xl border border-slate-200 p-3">
           <p className="text-[11px] text-slate-500">Rows</p>
@@ -1037,7 +1025,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {/* Live Table Search + Report Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="no-print px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative flex-1 min-w-[240px] max-w-lg">

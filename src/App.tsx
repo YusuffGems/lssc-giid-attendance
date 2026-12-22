@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   CheckSquare,
@@ -6,6 +6,7 @@ import {
   CloudOff,
   MapPin,
   Plus,
+  RefreshCw,
   Settings,
   UserCheck,
   Users
@@ -43,6 +44,7 @@ import { CandidatesPage } from './pages/CandidatesPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 type TabId = 'today' | 'reports' | 'candidates' | 'settings';
+type SyncState = 'syncing' | 'synced' | 'offline';
 
 export type ClearAttendanceRange = { fromDate: string; toDate: string } | 'all';
 
@@ -113,12 +115,10 @@ export const App: React.FC = () => {
   const now = new Date();
   const [tab, setTab] = useState<TabId>('today');
 
-  // Multi-center state
   const [centers, setCenters] = useState<CenterRecord[]>([DEFAULT_CENTER]);
   const [selectedCenterId, setSelectedCenterId] = useState<string>(getInitialCenterId);
   const activeCenter = centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
 
-  // Per-center register state initialized from localStorage cache for instant load
   const initialCache = readCachedRegister(selectedCenterId);
   const [settings, setSettings] = useState<OrganizationSettings>(
     initialCache?.settings ?? DEFAULT_SETTINGS
@@ -139,7 +139,7 @@ export const App: React.FC = () => {
   const [batchLocks, setBatchLocks] = useState<BatchLockMap>(() =>
     readStoredLocks(selectedCenterId)
   );
-  const [cloudSynced, setCloudSynced] = useState(false);
+  const [syncState, setSyncState] = useState<SyncState>('syncing');
   const [selectedBatch, setSelectedBatch] = useState<BatchId>(
     initialCache?.batches?.[0]?.id ?? 'Morning'
   );
@@ -167,14 +167,42 @@ export const App: React.FC = () => {
     setGpsError('');
   }, [selectedCenterId]);
 
+  const syncCenterNow = useCallback(async () => {
+    setSyncState('syncing');
+    const centersRes = await loadCentersFromCloud();
+    setCenters(centersRes.centers);
+    const currentCenter =
+      centersRes.centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
+
+    const regRes = await loadRegisterFromCloud(selectedCenterId, currentCenter.name);
+    const nextSettings: OrganizationSettings = {
+      ...regRes.settings,
+      trainerName: currentCenter.inchargeName || regRes.settings.trainerName
+    };
+    setSettings(nextSettings);
+    if (regRes.batches.length > 0) setBatches(regRes.batches);
+    if (regRes.candidates.length > 0) setCandidates(regRes.candidates);
+    setAttendance(regRes.attendance);
+    setBatchLocks(regRes.batchLocks);
+    writeStoredLocks(selectedCenterId, regRes.batchLocks);
+    writeCachedRegister(selectedCenterId, {
+      settings: nextSettings,
+      batches: regRes.batches,
+      candidates: regRes.candidates,
+      attendance: regRes.attendance
+    });
+    setSyncState(centersRes.synced && regRes.synced ? 'synced' : 'offline');
+  }, [selectedCenterId]);
+
   // 1. Load & live-sync centers list across all devices
   useEffect(() => {
     let active = true;
+    setSyncState('syncing');
 
     loadCentersFromCloud().then((res) => {
       if (!active) return;
       setCenters(res.centers);
-      setCloudSynced(res.synced);
+      setSyncState(res.synced ? 'synced' : 'offline');
       setSelectedCenterId((prev) =>
         res.centers.some((c) => c.id === prev) ? prev : res.centers[0].id
       );
@@ -183,7 +211,7 @@ export const App: React.FC = () => {
     const unsubscribe = subscribeToCenters((list, synced) => {
       if (!active) return;
       setCenters(list);
-      setCloudSynced(synced);
+      setSyncState(synced ? 'synced' : 'offline');
     });
 
     return () => {
@@ -192,13 +220,13 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // 2. Load & live-sync the active center's register
+  // 2. Load & live-sync active center register
   useEffect(() => {
     let active = true;
     hasInitialLoadRef.current = false;
     skipNextMetaSaveRef.current = true;
+    setSyncState('syncing');
 
-    // Immediately show cached data for this center while Firestore responds
     const cached = readCachedRegister(selectedCenterId);
     if (cached) {
       if (cached.settings) setSettings(cached.settings);
@@ -218,24 +246,24 @@ export const App: React.FC = () => {
         trainerName: activeCenter.inchargeName || res.settings.trainerName
       };
       setSettings(nextSettings);
-      setBatches(res.batches);
-      setCandidates(res.candidates);
+      if (res.batches.length > 0) setBatches(res.batches);
+      if (res.candidates.length > 0 || res.synced) setCandidates(res.candidates);
       setAttendance((prev) => {
-        const merged = { ...prev, ...res.attendance };
+        const merged = res.synced ? res.attendance : { ...prev, ...res.attendance };
         writeCachedRegister(selectedCenterId, {
           settings: nextSettings,
-          batches: res.batches,
+          batches: res.batches.length > 0 ? res.batches : batches,
           candidates: res.candidates,
           attendance: merged
         });
         return merged;
       });
       setBatchLocks((prev) => {
-        const merged = { ...prev, ...res.batchLocks };
+        const merged = res.synced ? res.batchLocks : { ...prev, ...res.batchLocks };
         writeStoredLocks(selectedCenterId, merged);
         return merged;
       });
-      setCloudSynced(res.synced);
+      setSyncState(res.synced ? 'synced' : 'offline');
       hasInitialLoadRef.current = true;
       setSelectedBatch((prev) =>
         res.batches.length > 0 && !res.batches.some((b) => b.id === prev)
@@ -251,7 +279,7 @@ export const App: React.FC = () => {
       activeCenter.name,
       applySnapshot,
       () => {
-        if (active) setCloudSynced(false);
+        if (active) setSyncState('offline');
       }
     );
 
@@ -276,13 +304,14 @@ export const App: React.FC = () => {
       candidates,
       attendance: current.attendance
     });
+    setSyncState('syncing');
     saveRegisterToCloud(selectedCenterId, {
       settings,
       batches,
       candidates,
       attendance: current.attendance,
       batchLocks: current.batchLocks
-    }).then((ok) => setCloudSynced(ok));
+    }).then((ok) => setSyncState(ok ? 'synced' : 'offline'));
   }, [selectedCenterId, settings, batches, candidates]);
 
   const verifyWithinCenterRadius = async (): Promise<boolean> => {
@@ -347,7 +376,7 @@ export const App: React.FC = () => {
     const nextCenters = [...centers, newCenter];
     setCenters(nextCenters);
     setSelectedCenterId(id);
-    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+    saveCentersToCloud(nextCenters).then((ok) => setSyncState(ok ? 'synced' : 'offline'));
   };
 
   const handleAddCenterFromSettings = (data: Omit<CenterRecord, 'id' | 'createdAt'>) => {
@@ -366,13 +395,13 @@ export const App: React.FC = () => {
     const nextCenters = [...centers, newCenter];
     setCenters(nextCenters);
     setSelectedCenterId(id);
-    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+    saveCentersToCloud(nextCenters).then((ok) => setSyncState(ok ? 'synced' : 'offline'));
   };
 
   const handleUpdateCenter = (updated: CenterRecord) => {
     const nextCenters = centers.map((c) => (c.id === updated.id ? updated : c));
     setCenters(nextCenters);
-    saveCentersToCloud(nextCenters).then((ok) => setCloudSynced(ok));
+    saveCentersToCloud(nextCenters).then((ok) => setSyncState(ok ? 'synced' : 'offline'));
   };
 
   const handleSetDraftStatus = async (
@@ -396,7 +425,9 @@ export const App: React.FC = () => {
       });
       return next;
     });
-    saveAttendanceEntry(selectedCenterId, key, status).then((ok) => setCloudSynced(ok));
+    saveAttendanceEntry(selectedCenterId, key, status).then((ok) =>
+      setSyncState(ok ? 'synced' : 'offline')
+    );
   };
 
   const handleMarkAllPresentToday = async (isoDate: string) => {
@@ -439,7 +470,9 @@ export const App: React.FC = () => {
       writeStoredLocks(selectedCenterId, next);
       return next;
     });
-    saveBatchLockEntry(selectedCenterId, lockKey, lockValue).then((ok) => setCloudSynced(ok));
+    saveBatchLockEntry(selectedCenterId, lockKey, lockValue).then((ok) =>
+      setSyncState(ok ? 'synced' : 'offline')
+    );
   };
 
   const handleAddBatch = (name: string, label: string) => {
@@ -518,7 +551,7 @@ export const App: React.FC = () => {
       candidates,
       attendance: nextAttendance,
       batchLocks: nextLocks
-    }).then((ok) => setCloudSynced(ok));
+    }).then((ok) => setSyncState(ok ? 'synced' : 'offline'));
   };
 
   const currentYear = new Date().getFullYear();
@@ -552,7 +585,6 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        {/* Center Switcher + Info */}
         <div className="space-y-2 pb-3 border-b border-slate-800">
           <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
             Active Center
@@ -608,14 +640,31 @@ export const App: React.FC = () => {
           ))}
         </nav>
 
-        <div className="pt-3 border-t border-slate-800 space-y-3">
-          <div className="flex items-center gap-2 text-xs text-slate-300">
-            {cloudSynced ? (
-              <Cloud className="w-4 h-4 text-teal-400" />
-            ) : (
-              <CloudOff className="w-4 h-4 text-amber-400" />
-            )}
-            <span>{cloudSynced ? 'Firebase Synced' : 'Local Cache Mode'}</span>
+        <div className="pt-3 border-t border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
+            <span className="inline-flex items-center gap-1.5">
+              {syncState === 'synced' ? (
+                <Cloud className="w-4 h-4 text-teal-400" />
+              ) : syncState === 'syncing' ? (
+                <RefreshCw className="w-4 h-4 text-sky-400 animate-spin" />
+              ) : (
+                <CloudOff className="w-4 h-4 text-amber-400" />
+              )}
+              <span>
+                {syncState === 'synced'
+                  ? 'Firebase Synced'
+                  : syncState === 'syncing'
+                    ? 'Syncing...'
+                    : 'Local Cache Mode'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void syncCenterNow()}
+              className="text-[11px] font-semibold text-teal-300 hover:text-white underline"
+            >
+              Sync
+            </button>
           </div>
           <InstallAppButton />
           <p className="text-[11px] text-slate-400 leading-snug">
