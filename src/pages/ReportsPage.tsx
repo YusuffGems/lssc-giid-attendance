@@ -7,7 +7,8 @@ import {
   Lock,
   Printer,
   RotateCcw,
-  Search
+  Search,
+  Share2
 } from 'lucide-react';
 import {
   AttendanceMap,
@@ -164,21 +165,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     sourceBundles.forEach(({ center, data }) => {
       if (centerFilter !== 'ALL' && center.id !== centerFilter) return;
 
+      const attendanceDates = Object.keys(data.attendance)
+        .map((k) => k.split('|')[1])
+        .filter((d): d is string => Boolean(d));
+
+      const allCandidateDates = Array.from(new Set([...monthDates, ...attendanceDates]));
+
       const datesToScan =
         fromDate || toDate
-          ? Array.from(
-              new Set([
-                ...monthDates,
-                ...Object.keys(data.attendance)
-                  .map((k) => k.split('|')[1])
-                  .filter(Boolean)
-              ])
-            ).filter((d) => {
+          ? allCandidateDates.filter((d) => {
               if (fromDate && d < fromDate) return false;
               if (toDate && d > toDate) return false;
               return true;
             })
-          : monthDates;
+          : allCandidateDates.filter((d) => {
+              const [y, m] = d.split('-').map(Number);
+              return y === year && m === selectedMonth + 1;
+            });
 
       data.candidates.forEach((cand) => {
         if (batchFilter !== 'ALL' && cand.batch !== batchFilter) return;
@@ -230,6 +233,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     fromDate,
     toDate,
     monthDates,
+    year,
+    selectedMonth,
     searchQuery
   ]);
 
@@ -300,6 +305,32 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleShareReport = async () => {
+    const title = `Attendance Report - ${MONTH_NAMES[selectedMonth]} ${year}`;
+    const text = [
+      title,
+      `Center: ${centerFilter === 'ALL' ? (allCentersMode ? 'All Centers' : settings.orgName) : centerFilter}`,
+      `Batch: ${batchFilter}`,
+      `Total Rows: ${summary.total} | Present: ${summary.p} | Absent: ${summary.a} | Leave: ${summary.l} | Locked: ${summary.lockedCount}`
+    ].join('\n');
+
+    if (navigator.share) {
+      try {
+        await navigator.share({ title, text });
+        return;
+      } catch {
+        // user cancelled share dialog
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(text);
+      window.alert('Report summary copied! You can paste and share it on WhatsApp or email.');
+    } catch {
+      window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
@@ -343,6 +374,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           >
             <Download className="w-4 h-4" />
             Export CSV
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShareReport}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-3 py-2 text-xs font-semibold"
+          >
+            <Share2 className="w-4 h-4" />
+            Share
           </button>
 
           <button
