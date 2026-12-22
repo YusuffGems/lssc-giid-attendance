@@ -1,0 +1,30 @@
+﻿rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function validDateKeyMap(mapVal) {
+      return mapVal is map;
+    }
+
+    match /centers/{centerId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn();
+      allow delete: if false;
+    }
+
+    match /registers/{centerId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && (!('attendance' in request.resource.data) || validDateKeyMap(request.resource.data.attendance))
+        && (!('batchLocks' in request.resource.data) || validDateKeyMap(request.resource.data.batchLocks));
+      allow delete: if false;
+
+      match /{subcollection=**}/{docId} {
+        allow read, write: if isSignedIn();
+      }
+    }
+  }
+}

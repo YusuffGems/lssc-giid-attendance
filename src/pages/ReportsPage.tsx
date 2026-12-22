@@ -69,7 +69,7 @@ interface FlatReportRow {
 
 const PAGE_SIZE = 10;
 const BUNDLE_CACHE_TTL_MS = 30_000;
-const BUNDLE_STORAGE_PREFIX = 'lssc_giid_report_bundle_v1_';
+const BUNDLE_STORAGE_PREFIX = 'lssc_giid_report_bundle_v2_';
 
 const memoryBundleCache = new Map<string, { fetchedAt: number; bundle: CenterReportBundle }>();
 
@@ -125,7 +125,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
-  // Always default to today's report; user can customize From/To whenever needed
   const [fromDate, setFromDate] = useState<string>(todayIso);
   const [toDate, setToDate] = useState<string>(todayIso);
   const [customRangeActive, setCustomRangeActive] = useState<boolean>(false);
@@ -145,7 +144,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [activeCenterId, centerMode]);
 
-  // Seed cached center bundles immediately so switching modes never blanks out
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
@@ -168,7 +166,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     }
   }, [centerMode, selectedCenterIds, centers, activeCenterId]);
 
-  // Automatic background sync on changes + manual Sync Cloud trigger
   useEffect(() => {
     if (centerMode === 'ACTIVE' || centers.length === 0) return;
 
