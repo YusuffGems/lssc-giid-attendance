@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Building2,
+  Check,
   Download,
   Filter,
+  Layers,
   Lock,
   Printer,
   RotateCcw,
@@ -42,11 +44,14 @@ interface ReportsPageProps {
 
 type StatusFilter = 'ALL' | 'P' | 'A' | 'L' | 'UNMARKED';
 type LockFilter = 'ALL' | 'LOCKED' | 'UNLOCKED';
+type CenterMode = 'ACTIVE' | 'ALL' | 'CUSTOM';
+type BatchMode = 'ALL' | '1' | '2' | '3' | 'CUSTOM';
 
 interface FlatReportRow {
   centerId: string;
   centerName: string;
   centerLocation: string;
+  centerAddress: string;
   inchargeName: string;
   candidateId: string;
   candidateName: string;
@@ -68,27 +73,57 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   batchLocks,
   settings
 }) => {
-  const [allCentersMode, setAllCentersMode] = useState(false);
-  const [centerFilter, setCenterFilter] = useState<string>('ALL');
-  const [batchFilter, setBatchFilter] = useState<string>('ALL');
+  const todayIso = useMemo(() => toIsoDate(new Date()), []);
+
+  const [centerMode, setCenterMode] = useState<CenterMode>('ACTIVE');
+  const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>([activeCenterId]);
+
+  const [batchMode, setBatchMode] = useState<BatchMode>('ALL');
+  const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
+
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
-  const [fromDate, setFromDate] = useState<string>('');
-  const [toDate, setToDate] = useState<string>('');
+  const [fromDate, setFromDate] = useState<string>(todayIso);
+  const [toDate, setToDate] = useState<string>(todayIso);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   const [bundles, setBundles] = useState<CenterReportBundle[]>([]);
   const [loadingAll, setLoadingAll] = useState(false);
+  const fetchedKeyRef = useRef<string>('');
 
   useEffect(() => {
-    const needsAllCenters = allCentersMode || centerFilter !== 'ALL';
-    if (!needsAllCenters || centers.length === 0) return;
+    if (centerMode === 'ACTIVE') {
+      setSelectedCenterIds([activeCenterId]);
+    }
+  }, [activeCenterId, centerMode]);
+
+  useEffect(() => {
+    if (centerMode === 'ACTIVE' || centers.length === 0) return;
+
+    const targetIds =
+      centerMode === 'ALL'
+        ? centers.map((c) => c.id)
+        : selectedCenterIds.filter((id) => id !== activeCenterId);
+
+    if (targetIds.length === 0) return;
+
+    const cacheKey = `${centerMode}:${targetIds.slice().sort().join(',')}`;
+    if (fetchedKeyRef.current === cacheKey && bundles.length > 0) return;
 
     let active = true;
     setLoadingAll(true);
-    loadAllCentersRegistersFromCloud(centers)
+
+    const centersToFetch = centers.filter((c) => targetIds.includes(c.id));
+    loadAllCentersRegistersFromCloud(centersToFetch)
       .then((res) => {
-        if (active) setBundles(res);
+        if (!active) return;
+        fetchedKeyRef.current = cacheKey;
+        setBundles((prev) => {
+          const map = new Map<string, CenterReportBundle>();
+          prev.forEach((item) => map.set(item.center.id, item));
+          res.forEach((item) => map.set(item.center.id, item));
+          return Array.from(map.values());
+        });
       })
       .finally(() => {
         if (active) setLoadingAll(false);
@@ -97,26 +132,29 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return () => {
       active = false;
     };
-  }, [allCentersMode, centerFilter, centers, attendance, batchLocks]);
+  }, [centerMode, selectedCenterIds, centers, activeCenterId, bundles.length]);
 
   const monthDates = useMemo(() => {
     const days = getMonthWorkingDays(year, selectedMonth) as Array<Date | string>;
     return days.map((d) => (typeof d === 'string' ? d : toIsoDate(d)));
   }, [year, selectedMonth]);
 
-  const sourceBundles: CenterReportBundle[] = useMemo(() => {
-    const activeCenter =
+  const activeCenterObj: CenterRecord = useMemo(
+    () =>
       centers.find((c) => c.id === activeCenterId) ?? {
         id: activeCenterId,
         name: settings.orgName,
         location: 'Tamil Nadu',
-        address: '',
+        address: 'Tamil Nadu',
         inchargeName: settings.trainerName,
         createdAt: ''
-      };
+      },
+    [centers, activeCenterId, settings.orgName, settings.trainerName]
+  );
 
+  const sourceBundles: CenterReportBundle[] = useMemo(() => {
     const currentBundle: CenterReportBundle = {
-      center: activeCenter,
+      center: activeCenterObj,
       data: {
         settings,
         batches,
@@ -127,20 +165,32 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       }
     };
 
-    if (!allCentersMode && centerFilter === 'ALL') {
+    if (centerMode === 'ACTIVE') {
       return [currentBundle];
     }
 
-    if (bundles.length === 0) return [currentBundle];
+    const wantedIds =
+      centerMode === 'ALL'
+        ? new Set(centers.map((c) => c.id))
+        : new Set(selectedCenterIds);
 
-    return bundles.map((b) =>
-      b.center.id === activeCenterId ? currentBundle : b
-    );
+    const result: CenterReportBundle[] = [];
+    wantedIds.forEach((id) => {
+      if (id === activeCenterId) {
+        result.push(currentBundle);
+      } else {
+        const cached = bundles.find((b) => b.center.id === id);
+        if (cached) result.push(cached);
+      }
+    });
+
+    return result.length > 0 ? result : [currentBundle];
   }, [
-    allCentersMode,
-    centerFilter,
+    centerMode,
     centers,
+    selectedCenterIds,
     activeCenterId,
+    activeCenterObj,
     settings,
     batches,
     candidates,
@@ -152,39 +202,101 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const availableBatches = useMemo(() => {
     const map = new Map<string, string>();
     sourceBundles.forEach((b) => {
-      if (centerFilter !== 'ALL' && b.center.id !== centerFilter) return;
       b.data.batches.forEach((batch) => map.set(batch.id, batch.label || batch.name));
     });
     return Array.from(map.entries());
-  }, [sourceBundles, centerFilter]);
+  }, [sourceBundles]);
+
+  const effectiveBatchSet = useMemo<Set<string> | null>(() => {
+    if (batchMode === 'ALL') return null;
+    if (batchMode === 'CUSTOM') {
+      return selectedBatchIds.length > 0 ? new Set(selectedBatchIds) : null;
+    }
+    const limit = Number(batchMode);
+    if (selectedBatchIds.length > 0) {
+      return new Set(selectedBatchIds.slice(0, limit));
+    }
+    return new Set(availableBatches.slice(0, limit).map(([id]) => id));
+  }, [batchMode, selectedBatchIds, availableBatches]);
+
+  const batchLabelText = useMemo(() => {
+    if (batchMode === 'ALL') return 'All Batches';
+    if (!effectiveBatchSet) return 'All Batches';
+    const labels = Array.from(effectiveBatchSet).map(
+      (id) => availableBatches.find(([bId]) => bId === id)?.[1] || id
+    );
+    return labels.join(', ');
+  }, [batchMode, effectiveBatchSet, availableBatches]);
+
+  const applyBatchPreset = (mode: BatchMode) => {
+    setBatchMode(mode);
+    if (mode === 'ALL') {
+      setSelectedBatchIds([]);
+      return;
+    }
+    if (mode === 'CUSTOM') {
+      if (selectedBatchIds.length === 0) {
+        setSelectedBatchIds(availableBatches.map(([id]) => id));
+      }
+      return;
+    }
+    const limit = Number(mode);
+    setSelectedBatchIds((prev) => {
+      const validPrev = prev.filter((id) => availableBatches.some(([bId]) => bId === id));
+      if (validPrev.length >= limit) return validPrev.slice(0, limit);
+      const missing = availableBatches
+        .map(([id]) => id)
+        .filter((id) => !validPrev.includes(id))
+        .slice(0, limit - validPrev.length);
+      return [...validPrev, ...missing];
+    });
+  };
+
+  const toggleBatchItem = (batchId: string) => {
+    const limit =
+      batchMode === '1' ? 1 : batchMode === '2' ? 2 : batchMode === '3' ? 3 : null;
+
+    setSelectedBatchIds((prev) => {
+      const exists = prev.includes(batchId);
+      if (exists) {
+        const next = prev.filter((id) => id !== batchId);
+        if (next.length === 0) setBatchMode('ALL');
+        return next;
+      }
+      if (limit) {
+        const next = [...prev, batchId].slice(-limit);
+        return next;
+      }
+      setBatchMode('CUSTOM');
+      return [...prev, batchId];
+    });
+  };
 
   const rows: FlatReportRow[] = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const out: FlatReportRow[] = [];
 
     sourceBundles.forEach(({ center, data }) => {
-      if (centerFilter !== 'ALL' && center.id !== centerFilter) return;
-
       const attendanceDates = Object.keys(data.attendance)
         .map((k) => k.split('|')[1])
         .filter((d): d is string => Boolean(d));
 
       const allCandidateDates = Array.from(new Set([...monthDates, ...attendanceDates]));
 
-      const datesToScan =
-        fromDate || toDate
-          ? allCandidateDates.filter((d) => {
-              if (fromDate && d < fromDate) return false;
-              if (toDate && d > toDate) return false;
-              return true;
-            })
-          : allCandidateDates.filter((d) => {
-              const [y, m] = d.split('-').map(Number);
-              return y === year && m === selectedMonth + 1;
-            });
+      const hasDateRange = Boolean(fromDate || toDate);
+      const datesToScan = hasDateRange
+        ? allCandidateDates.filter((d) => {
+            if (fromDate && d < fromDate) return false;
+            if (toDate && d > toDate) return false;
+            return true;
+          })
+        : allCandidateDates.filter((d) => {
+            const [y, m] = d.split('-').map(Number);
+            return y === year && m === selectedMonth + 1;
+          });
 
       data.candidates.forEach((cand) => {
-        if (batchFilter !== 'ALL' && cand.batch !== batchFilter) return;
+        if (effectiveBatchSet && !effectiveBatchSet.has(cand.batch)) return;
         if (
           q &&
           !cand.name.toLowerCase().includes(q) &&
@@ -207,6 +319,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             centerId: center.id,
             centerName: center.name,
             centerLocation: center.location,
+            centerAddress: center.address || center.location,
             inchargeName: center.inchargeName || data.settings.trainerName,
             candidateId: cand.id,
             candidateName: cand.name,
@@ -226,16 +339,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     );
   }, [
     sourceBundles,
-    centerFilter,
-    batchFilter,
-    statusFilter,
-    lockFilter,
     fromDate,
     toDate,
     monthDates,
     year,
     selectedMonth,
-    searchQuery
+    effectiveBatchSet,
+    searchQuery,
+    statusFilter,
+    lockFilter
   ]);
 
   const summary = useMemo(() => {
@@ -256,41 +368,46 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return { total: rows.length, p, a, l, u, lockedCount };
   }, [rows]);
 
-  const resetFilters = () => {
-    setAllCentersMode(false);
-    setCenterFilter('ALL');
-    setBatchFilter('ALL');
+  const headerCentersSummary = useMemo(
+    () =>
+      sourceBundles
+        .map(
+          (b) =>
+            `${b.center.name} (Incharge: ${b.center.inchargeName || b.data.settings.trainerName} | ${
+              b.center.address || b.center.location
+            })`
+        )
+        .join('  •  '),
+    [sourceBundles]
+  );
+
+  const toggleCustomCenter = (id: string) => {
+    setCenterMode('CUSTOM');
+    setSelectedCenterIds((prev) => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((item) => item !== id) : [...prev, id];
+      return next.length > 0 ? next : [activeCenterId];
+    });
+  };
+
+  const resetToToday = () => {
+    setCenterMode('ACTIVE');
+    setSelectedCenterIds([activeCenterId]);
+    setBatchMode('ALL');
+    setSelectedBatchIds([]);
     setStatusFilter('ALL');
     setLockFilter('ALL');
-    setFromDate('');
-    setToDate('');
+    setFromDate(todayIso);
+    setToDate(todayIso);
     setSearchQuery('');
   };
 
   const handleExportCsv = () => {
-    const headers = [
-      'Date',
-      'Center',
-      'Location',
-      'Incharge',
-      'Batch',
-      'Candidate',
-      'Status',
-      'Locked'
-    ];
+    const headers = ['Date', 'Center', 'Batch', 'Candidate', 'Status', 'Locked'];
     const lines = [
       headers.join(','),
       ...rows.map((r) =>
-        [
-          r.isoDate,
-          r.centerName,
-          r.centerLocation,
-          r.inchargeName,
-          r.batchId,
-          r.candidateName,
-          r.status,
-          r.locked ? 'YES' : 'NO'
-        ]
+        [r.isoDate, r.centerName, r.batchId, r.candidateName, r.status, r.locked ? 'YES' : 'NO']
           .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
           .join(',')
       )
@@ -300,18 +417,18 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `attendance-report-${year}-${selectedMonth + 1}.csv`;
+    link.download = `attendance-report-${fromDate || todayIso}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
   const handleShareReport = async () => {
-    const title = `Attendance Report - ${MONTH_NAMES[selectedMonth]} ${year}`;
+    const title = `Attendance Report (${fromDate || todayIso} to ${toDate || todayIso})`;
     const text = [
       title,
-      `Center: ${centerFilter === 'ALL' ? (allCentersMode ? 'All Centers' : settings.orgName) : centerFilter}`,
-      `Batch: ${batchFilter}`,
-      `Total Rows: ${summary.total} | Present: ${summary.p} | Absent: ${summary.a} | Leave: ${summary.l} | Locked: ${summary.lockedCount}`
+      `Centers: ${headerCentersSummary}`,
+      `Batches: ${batchLabelText}`,
+      `Total: ${summary.total} | P: ${summary.p} | A: ${summary.a} | L: ${summary.l} | Locked: ${summary.lockedCount}`
     ].join('\n');
 
     if (navigator.share) {
@@ -325,7 +442,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
     try {
       await navigator.clipboard.writeText(text);
-      window.alert('Report summary copied! You can paste and share it on WhatsApp or email.');
+      window.alert('Report summary copied for WhatsApp / email sharing.');
     } catch {
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
     }
@@ -333,40 +450,39 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Print/PDF Header ONLY */}
+      <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-3">
+        <h1 className="text-lg font-extrabold text-slate-900">
+          {settings.orgName} — Attendance Report
+        </h1>
+        <p className="text-xs text-slate-700 mt-1">
+          Date Range: {fromDate || 'All'} to {toDate || 'All'} &middot; Batches: {batchLabelText}
+        </p>
+        <p className="text-xs text-slate-700 mt-0.5">{headerCentersSummary}</p>
+      </div>
+
+      {/* Toolbar */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <BarChart3 className="w-5 h-5 text-teal-600" />
           <div>
             <h2 className="text-base font-extrabold text-slate-900">
-              Attendance Reports &amp; Multi-Center Filters
+              Attendance Reports &amp; Custom Multi-Center / Batch Filters
             </h2>
             <p className="text-xs text-slate-500">
-              {allCentersMode || centerFilter !== 'ALL'
-                ? 'Cross-center report mode'
-                : `Active center: ${settings.orgName}`}{' '}
-              &middot; {MONTH_NAMES[selectedMonth]} {year}
+              Centers: <span className="font-semibold text-slate-800">{headerCentersSummary}</span>{' '}
+              &middot; Batches:{' '}
+              <span className="font-semibold text-slate-800">{batchLabelText}</span> &middot; Date:{' '}
+              <span className="font-semibold text-slate-800">
+                {fromDate === toDate
+                  ? fromDate || todayIso
+                  : `${fromDate || 'Start'} → ${toDate || 'End'}`}
+              </span>
             </p>
           </div>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const next = !allCentersMode;
-              setAllCentersMode(next);
-              if (next) setCenterFilter('ALL');
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold border ${
-              allCentersMode
-                ? 'bg-teal-600 text-white border-teal-600'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <Building2 className="w-4 h-4" />
-            {allCentersMode ? 'All Centers: ON' : 'All Centers'}
-          </button>
-
           <button
             type="button"
             onClick={handleExportCsv}
@@ -396,55 +512,172 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      <div className="no-print bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
-        <div className="flex items-center justify-between">
+      {/* Filters Bar */}
+      <div className="no-print bg-white rounded-2xl border border-slate-200 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 uppercase tracking-wider">
             <Filter className="w-3.5 h-3.5 text-teal-600" />
             Filters
           </div>
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Filters
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate(todayIso);
+                setToDate(todayIso);
+              }}
+              className="rounded-lg bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-xs font-semibold"
+            >
+              Today ({todayIso})
+            </button>
+            <button
+              type="button"
+              onClick={resetToToday}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset
+            </button>
+          </div>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          <select
-            value={centerFilter}
-            onChange={(e) => {
-              setCenterFilter(e.target.value);
-              if (e.target.value !== 'ALL') setAllCentersMode(true);
-            }}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
-          >
-            <option value="ALL">All Centers</option>
-            {centers.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} ({c.location})
-              </option>
-            ))}
-          </select>
+        {/* Center Selection */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCenterMode('ACTIVE');
+                setSelectedCenterIds([activeCenterId]);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
+                centerMode === 'ACTIVE'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300'
+              }`}
+            >
+              Active Center ({activeCenterObj.name})
+            </button>
 
-          <select
-            value={batchFilter}
-            onChange={(e) => setBatchFilter(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
-          >
-            <option value="ALL">All Batches</option>
-            {availableBatches.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
+            <button
+              type="button"
+              onClick={() => setCenterMode('ALL')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
+                centerMode === 'ALL'
+                  ? 'bg-teal-600 text-white border-teal-600'
+                  : 'bg-white text-slate-700 border-slate-300'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              All Centers
+            </button>
 
+            <button
+              type="button"
+              onClick={() => setCenterMode('CUSTOM')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
+                centerMode === 'CUSTOM'
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-white text-slate-700 border-slate-300'
+              }`}
+            >
+              Custom Centers ({selectedCenterIds.length})
+            </button>
+          </div>
+
+          {centers.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {centers.map((c) => {
+                const checked =
+                  centerMode === 'ALL' ||
+                  (centerMode === 'ACTIVE' && c.id === activeCenterId) ||
+                  (centerMode === 'CUSTOM' && selectedCenterIds.includes(c.id));
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => toggleCustomCenter(c.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${
+                      checked
+                        ? 'bg-teal-50 text-teal-900 border-teal-400'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {checked && <Check className="w-3 h-3 text-teal-700" />}
+                    <span>{c.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Batch Selection: All / 1 / 2 / 3 / Custom */}
+        <div className="space-y-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 mr-1">
+              <Layers className="w-3.5 h-3.5 text-teal-600" />
+              Batches:
+            </span>
+            {(
+              [
+                { id: 'ALL', label: 'All Batches' },
+                { id: '1', label: '1 Batch' },
+                { id: '2', label: '2 Batches' },
+                { id: '3', label: '3 Batches' },
+                { id: 'CUSTOM', label: 'Full Custom' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => applyBatchPreset(opt.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-semibold border ${
+                  batchMode === opt.id
+                    ? 'bg-teal-600 text-white border-teal-600'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {availableBatches.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {availableBatches.map(([batchId, label]) => {
+                const active =
+                  batchMode === 'ALL' || (effectiveBatchSet ? effectiveBatchSet.has(batchId) : false);
+                return (
+                  <button
+                    key={batchId}
+                    type="button"
+                    onClick={() => toggleBatchItem(batchId)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {active && <Check className="w-3 h-3 text-teal-300" />}
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Month, Status, Lock, Date Range & Search */}
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4 pt-2 border-t border-slate-100">
           <select
             value={selectedMonth}
-            onChange={(e) => setSelectedMonth(Number(e.target.value))}
+            onChange={(e) => {
+              const m = Number(e.target.value);
+              setSelectedMonth(m);
+              setFromDate('');
+              setToDate('');
+            }}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
           >
             {MONTH_NAMES.map((m, idx) => (
@@ -476,6 +709,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <option value="UNLOCKED">Unlocked Only</option>
           </select>
 
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search trainee or center..."
+              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs"
+            />
+          </div>
+
           <input
             type="date"
             value={fromDate}
@@ -491,20 +735,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             aria-label="To Date"
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
           />
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search trainee / center / incharge..."
-              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs"
-            />
-          </div>
         </div>
       </div>
 
+      {/* Summary Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
         <div className="bg-white rounded-xl border border-slate-200 p-3">
           <p className="text-[11px] text-slate-500">Rows</p>
@@ -528,10 +762,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
+      {/* Report Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         {loadingAll ? (
           <div className="p-8 text-center text-sm text-slate-500">
-            Loading all centers from Firestore...
+            Loading selected centers from Firestore...
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -540,7 +775,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 <tr>
                   <th className="px-3 py-2.5">Date</th>
                   <th className="px-3 py-2.5">Center</th>
-                  <th className="px-3 py-2.5">Incharge</th>
                   <th className="px-3 py-2.5">Batch</th>
                   <th className="px-3 py-2.5">Trainee</th>
                   <th className="px-3 py-2.5">Status</th>
@@ -550,7 +784,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <tbody className="divide-y divide-slate-100">
                 {rows.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                       No records match the selected filters.
                     </td>
                   </tr>
@@ -561,11 +795,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                       className="hover:bg-slate-50/70"
                     >
                       <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
-                      <td className="px-3 py-2 font-semibold text-slate-900">
-                        {r.centerName}{' '}
-                        <span className="text-slate-400 font-normal">({r.centerLocation})</span>
-                      </td>
-                      <td className="px-3 py-2 text-slate-600">{r.inchargeName}</td>
+                      <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
                       <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
                       <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
                       <td className="px-3 py-2">
