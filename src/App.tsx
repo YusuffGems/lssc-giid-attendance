@@ -48,8 +48,17 @@ type SyncState = 'syncing' | 'synced' | 'offline';
 
 export type ClearAttendanceRange = { fromDate: string; toDate: string } | 'all';
 
+interface RegisterCachePayload {
+  settings: OrganizationSettings;
+  batches: BatchRecord[];
+  candidates: Candidate[];
+  attendance: AttendanceMap;
+  batchLocks: BatchLockMap;
+  updatedAt: string;
+}
+
 function getLockStorageKey(centerId: string) {
-  return `lssc_giid_locks_${centerId}_v1`;
+  return `lssc_giid_locks_${centerId}_v2`;
 }
 
 function readStoredLocks(centerId: string): BatchLockMap {
@@ -70,34 +79,21 @@ function writeStoredLocks(centerId: string, locks: BatchLockMap): void {
 }
 
 function getRegisterCacheKey(centerId: string) {
-  return `lssc_giid_register_${centerId}_v1`;
+  return `lssc_giid_register_${centerId}_v2`;
 }
 
-function readCachedRegister(centerId: string): {
-  settings?: OrganizationSettings;
-  batches?: BatchRecord[];
-  candidates?: Candidate[];
-  attendance?: AttendanceMap;
-} | null {
+function readCachedRegister(centerId: string): RegisterCachePayload | null {
   try {
     const raw = localStorage.getItem(getRegisterCacheKey(centerId));
-    return raw ? JSON.parse(raw) : null;
+    return raw ? (JSON.parse(raw) as RegisterCachePayload) : null;
   } catch {
     return null;
   }
 }
 
-function writeCachedRegister(
-  centerId: string,
-  data: {
-    settings: OrganizationSettings;
-    batches: BatchRecord[];
-    candidates: Candidate[];
-    attendance: AttendanceMap;
-  }
-): void {
+function writeCachedRegister(centerId: string, payload: RegisterCachePayload): void {
   try {
-    localStorage.setItem(getRegisterCacheKey(centerId), JSON.stringify(data));
+    localStorage.setItem(getRegisterCacheKey(centerId), JSON.stringify(payload));
   } catch {
     // ignore storage quota errors
   }
@@ -136,9 +132,10 @@ export const App: React.FC = () => {
   const [attendance, setAttendance] = useState<AttendanceMap>(
     initialCache?.attendance ?? {}
   );
-  const [batchLocks, setBatchLocks] = useState<BatchLockMap>(() =>
-    readStoredLocks(selectedCenterId)
-  );
+  const [batchLocks, setBatchLocks] = useState<BatchLockMap>(() => ({
+    ...(initialCache?.batchLocks ?? {}),
+    ...readStoredLocks(selectedCenterId)
+  }));
   const [syncState, setSyncState] = useState<SyncState>('syncing');
   const [selectedBatch, setSelectedBatch] = useState<BatchId>(
     initialCache?.batches?.[0]?.id ?? 'Morning'
@@ -174,27 +171,54 @@ export const App: React.FC = () => {
     const currentCenter =
       centersRes.centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
 
+    const cached = readCachedRegister(selectedCenterId);
+    const current = latestStateRef.current;
     const regRes = await loadRegisterFromCloud(selectedCenterId, currentCenter.name);
+
     const nextSettings: OrganizationSettings = {
       ...regRes.settings,
       trainerName: currentCenter.inchargeName || regRes.settings.trainerName
     };
+    const nextBatches = regRes.batches.length > 0 ? regRes.batches : current.batches;
+    const nextCandidates =
+      regRes.candidates.length > 0 || regRes.synced ? regRes.candidates : current.candidates;
+
+    const mergedAttendance: AttendanceMap = regRes.synced
+      ? { ...(cached?.attendance ?? {}), ...regRes.attendance }
+      : { ...(cached?.attendance ?? {}), ...current.attendance, ...regRes.attendance };
+
+    const mergedLocks: BatchLockMap = regRes.synced
+      ? { ...(cached?.batchLocks ?? {}), ...regRes.batchLocks }
+      : { ...(cached?.batchLocks ?? {}), ...current.batchLocks, ...regRes.batchLocks };
+
     setSettings(nextSettings);
-    if (regRes.batches.length > 0) setBatches(regRes.batches);
-    if (regRes.candidates.length > 0) setCandidates(regRes.candidates);
-    setAttendance(regRes.attendance);
-    setBatchLocks(regRes.batchLocks);
-    writeStoredLocks(selectedCenterId, regRes.batchLocks);
+    setBatches(nextBatches);
+    setCandidates(nextCandidates);
+    setAttendance(mergedAttendance);
+    setBatchLocks(mergedLocks);
+    writeStoredLocks(selectedCenterId, mergedLocks);
     writeCachedRegister(selectedCenterId, {
       settings: nextSettings,
-      batches: regRes.batches,
-      candidates: regRes.candidates,
-      attendance: regRes.attendance
+      batches: nextBatches,
+      candidates: nextCandidates,
+      attendance: mergedAttendance,
+      batchLocks: mergedLocks,
+      updatedAt: new Date().toISOString()
     });
+
+    if (regRes.synced && Object.keys(mergedAttendance).length > 0) {
+      await saveRegisterToCloud(selectedCenterId, {
+        settings: nextSettings,
+        batches: nextBatches,
+        candidates: nextCandidates,
+        attendance: mergedAttendance,
+        batchLocks: mergedLocks
+      });
+    }
+
     setSyncState(centersRes.synced && regRes.synced ? 'synced' : 'offline');
   }, [selectedCenterId]);
 
-  // 1. Load & live-sync centers list across all devices
   useEffect(() => {
     let active = true;
     setSyncState('syncing');
@@ -220,7 +244,6 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // 2. Load & live-sync active center register
   useEffect(() => {
     let active = true;
     hasInitialLoadRef.current = false;
@@ -228,46 +251,75 @@ export const App: React.FC = () => {
     setSyncState('syncing');
 
     const cached = readCachedRegister(selectedCenterId);
+    const storedLocks = readStoredLocks(selectedCenterId);
     if (cached) {
       if (cached.settings) setSettings(cached.settings);
       if (cached.batches?.length) setBatches(cached.batches);
       if (cached.candidates?.length) setCandidates(cached.candidates);
       if (cached.attendance) setAttendance(cached.attendance);
+      setBatchLocks({ ...(cached.batchLocks ?? {}), ...storedLocks });
+    } else {
+      setBatchLocks(storedLocks);
     }
-    setBatchLocks(readStoredLocks(selectedCenterId));
 
     const applySnapshot = (
       res: Awaited<ReturnType<typeof loadRegisterFromCloud>>
     ) => {
       if (!active) return;
       skipNextMetaSaveRef.current = true;
+
+      const current = latestStateRef.current;
+      const latestCache = readCachedRegister(selectedCenterId);
       const nextSettings: OrganizationSettings = {
         ...res.settings,
         trainerName: activeCenter.inchargeName || res.settings.trainerName
       };
+      const nextBatches = res.batches.length > 0 ? res.batches : current.batches;
+      const nextCandidates =
+        res.candidates.length > 0 || res.synced ? res.candidates : current.candidates;
+
+      const mergedAttendance: AttendanceMap = res.synced
+        ? {
+            ...(latestCache?.attendance ?? {}),
+            ...res.attendance
+          }
+        : {
+            ...(latestCache?.attendance ?? {}),
+            ...current.attendance,
+            ...res.attendance
+          };
+
+      const mergedLocks: BatchLockMap = res.synced
+        ? {
+            ...(latestCache?.batchLocks ?? {}),
+            ...res.batchLocks
+          }
+        : {
+            ...(latestCache?.batchLocks ?? {}),
+            ...current.batchLocks,
+            ...res.batchLocks
+          };
+
       setSettings(nextSettings);
-      if (res.batches.length > 0) setBatches(res.batches);
-      if (res.candidates.length > 0 || res.synced) setCandidates(res.candidates);
-      setAttendance((prev) => {
-        const merged = res.synced ? res.attendance : { ...prev, ...res.attendance };
-        writeCachedRegister(selectedCenterId, {
-          settings: nextSettings,
-          batches: res.batches.length > 0 ? res.batches : batches,
-          candidates: res.candidates,
-          attendance: merged
-        });
-        return merged;
+      setBatches(nextBatches);
+      setCandidates(nextCandidates);
+      setAttendance(mergedAttendance);
+      setBatchLocks(mergedLocks);
+      writeStoredLocks(selectedCenterId, mergedLocks);
+      writeCachedRegister(selectedCenterId, {
+        settings: nextSettings,
+        batches: nextBatches,
+        candidates: nextCandidates,
+        attendance: mergedAttendance,
+        batchLocks: mergedLocks,
+        updatedAt: new Date().toISOString()
       });
-      setBatchLocks((prev) => {
-        const merged = res.synced ? res.batchLocks : { ...prev, ...res.batchLocks };
-        writeStoredLocks(selectedCenterId, merged);
-        return merged;
-      });
+
       setSyncState(res.synced ? 'synced' : 'offline');
       hasInitialLoadRef.current = true;
       setSelectedBatch((prev) =>
-        res.batches.length > 0 && !res.batches.some((b) => b.id === prev)
-          ? res.batches[0].id
+        nextBatches.length > 0 && !nextBatches.some((b) => b.id === prev)
+          ? nextBatches[0].id
           : prev
       );
     };
@@ -289,7 +341,6 @@ export const App: React.FC = () => {
     };
   }, [selectedCenterId, activeCenter.name, activeCenter.inchargeName]);
 
-  // 3. Sync structural/settings edits for the active center
   useEffect(() => {
     if (!hasInitialLoadRef.current) return;
     if (skipNextMetaSaveRef.current) {
@@ -302,7 +353,9 @@ export const App: React.FC = () => {
       settings,
       batches,
       candidates,
-      attendance: current.attendance
+      attendance: current.attendance,
+      batchLocks: current.batchLocks,
+      updatedAt: new Date().toISOString()
     });
     setSyncState('syncing');
     saveRegisterToCloud(selectedCenterId, {
@@ -415,19 +468,28 @@ export const App: React.FC = () => {
     if (!(await verifyWithinCenterRadius())) return;
 
     const key = makeKey(candidateId, isoDate);
-    setAttendance((prev) => {
-      const next = { ...prev, [key]: status };
-      writeCachedRegister(selectedCenterId, {
-        settings,
-        batches,
-        candidates,
-        attendance: next
-      });
-      return next;
+    const current = latestStateRef.current;
+    const nextAttendance = { ...current.attendance, [key]: status };
+
+    setAttendance(nextAttendance);
+    writeCachedRegister(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: nextAttendance,
+      batchLocks: current.batchLocks,
+      updatedAt: new Date().toISOString()
     });
-    saveAttendanceEntry(selectedCenterId, key, status).then((ok) =>
-      setSyncState(ok ? 'synced' : 'offline')
-    );
+    setSyncState('syncing');
+    const okEntry = await saveAttendanceEntry(selectedCenterId, key, status);
+    const okFull = await saveRegisterToCloud(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: nextAttendance,
+      batchLocks: current.batchLocks
+    });
+    setSyncState(okEntry || okFull ? 'synced' : 'offline');
   };
 
   const handleMarkAllPresentToday = async (isoDate: string) => {
@@ -436,22 +498,36 @@ export const App: React.FC = () => {
     if (batchLocks[`${selectedBatch}|${isoDate}`]) return;
     if (!(await verifyWithinCenterRadius())) return;
 
-    const batchIds = candidates.filter((c) => c.batch === selectedBatch).map((c) => c.id);
-    setAttendance((prev) => {
-      const next = { ...prev };
-      batchIds.forEach((id) => {
-        const key = makeKey(id, isoDate);
-        next[key] = 'P';
-        void saveAttendanceEntry(selectedCenterId, key, 'P');
-      });
-      writeCachedRegister(selectedCenterId, {
-        settings,
-        batches,
-        candidates,
-        attendance: next
-      });
-      return next;
+    const current = latestStateRef.current;
+    const batchIds = current.candidates
+      .filter((c) => c.batch === selectedBatch)
+      .map((c) => c.id);
+    const nextAttendance = { ...current.attendance };
+
+    batchIds.forEach((id) => {
+      const key = makeKey(id, isoDate);
+      nextAttendance[key] = 'P';
+      void saveAttendanceEntry(selectedCenterId, key, 'P');
     });
+
+    setAttendance(nextAttendance);
+    writeCachedRegister(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: nextAttendance,
+      batchLocks: current.batchLocks,
+      updatedAt: new Date().toISOString()
+    });
+    setSyncState('syncing');
+    const ok = await saveRegisterToCloud(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: nextAttendance,
+      batchLocks: current.batchLocks
+    });
+    setSyncState(ok ? 'synced' : 'offline');
   };
 
   const handleSubmitAndLockBatch = async (
@@ -463,16 +539,30 @@ export const App: React.FC = () => {
     if (batchLocks[lockKey]) return;
     if (!(await verifyWithinCenterRadius())) return;
 
+    const current = latestStateRef.current;
     const lockValue = { lockedAt: new Date().toISOString(), ...counts };
-    setBatchLocks((prev) => {
-      if (prev[lockKey]) return prev;
-      const next = { ...prev, [lockKey]: lockValue };
-      writeStoredLocks(selectedCenterId, next);
-      return next;
+    const nextLocks = { ...current.batchLocks, [lockKey]: lockValue };
+
+    setBatchLocks(nextLocks);
+    writeStoredLocks(selectedCenterId, nextLocks);
+    writeCachedRegister(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: current.attendance,
+      batchLocks: nextLocks,
+      updatedAt: new Date().toISOString()
     });
-    saveBatchLockEntry(selectedCenterId, lockKey, lockValue).then((ok) =>
-      setSyncState(ok ? 'synced' : 'offline')
-    );
+    setSyncState('syncing');
+    const okEntry = await saveBatchLockEntry(selectedCenterId, lockKey, lockValue);
+    const okFull = await saveRegisterToCloud(selectedCenterId, {
+      settings: current.settings,
+      batches: current.batches,
+      candidates: current.candidates,
+      attendance: current.attendance,
+      batchLocks: nextLocks
+    });
+    setSyncState(okEntry || okFull ? 'synced' : 'offline');
   };
 
   const handleAddBatch = (name: string, label: string) => {
@@ -543,7 +633,9 @@ export const App: React.FC = () => {
       settings,
       batches,
       candidates,
-      attendance: nextAttendance
+      attendance: nextAttendance,
+      batchLocks: nextLocks,
+      updatedAt: new Date().toISOString()
     });
     saveRegisterToCloud(selectedCenterId, {
       settings,
