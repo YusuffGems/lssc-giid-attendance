@@ -50,7 +50,7 @@ interface ReportsPageProps {
 type StatusFilter = 'ALL' | 'MARKED' | 'P' | 'A' | 'L' | 'UNMARKED';
 type LockFilter = 'ALL' | 'LOCKED' | 'UNLOCKED';
 type CenterMode = 'ACTIVE' | 'ALL' | 'CUSTOM';
-type CandidateMode = 'ALL' | 'INDIVIDUAL' | 'MULTI';
+type CandidateMode = 'ALL' | 'INDIVIDUAL';
 
 interface FlatReportRow {
   centerId: string;
@@ -88,10 +88,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [selectedBatchIds, setSelectedBatchIds] = useState<string[]>([]);
   const [batchSearch, setBatchSearch] = useState<string>('');
 
-  // Candidate Report Mode: ALL | INDIVIDUAL | MULTI
+  // Candidate Report Mode: ALL | INDIVIDUAL only
   const [candidateMode, setCandidateMode] = useState<CandidateMode>('ALL');
   const [individualCandidateId, setIndividualCandidateId] = useState<string>('');
-  const [multiCandidateIds, setMultiCandidateIds] = useState<string[]>([]);
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [lockFilter, setLockFilter] = useState<LockFilter>('ALL');
@@ -247,14 +246,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [sourceBundles, effectiveBatchSet]);
 
-  // Keep selections valid when batch/center changes
   useEffect(() => {
-    if (individualCandidateId && !batchFilteredCandidates.some((c) => c.id === individualCandidateId)) {
+    if (
+      individualCandidateId &&
+      !batchFilteredCandidates.some((c) => c.id === individualCandidateId)
+    ) {
       setIndividualCandidateId('');
     }
-    setMultiCandidateIds((prev) =>
-      prev.filter((id) => batchFilteredCandidates.some((c) => c.id === id))
-    );
   }, [batchFilteredCandidates, individualCandidateId]);
 
   const selectedIndividualCandidate = useMemo(
@@ -263,14 +261,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         ? batchFilteredCandidates.find((c) => c.id === individualCandidateId) ?? null
         : null,
     [candidateMode, batchFilteredCandidates, individualCandidateId]
-  );
-
-  const selectedMultiCandidates = useMemo(
-    () =>
-      candidateMode === 'MULTI'
-        ? batchFilteredCandidates.filter((c) => multiCandidateIds.includes(c.id))
-        : [],
-    [candidateMode, batchFilteredCandidates, multiCandidateIds]
   );
 
   const batchLabelText = useMemo(() => {
@@ -285,13 +275,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     if (selectedIndividualCandidate) {
       return `Individual: ${selectedIndividualCandidate.name}`;
     }
-    if (candidateMode === 'MULTI' && selectedMultiCandidates.length > 0) {
-      return `Selected (${selectedMultiCandidates.length}): ${selectedMultiCandidates
-        .map((c) => c.name)
-        .join(', ')}`;
-    }
     return 'All Candidates';
-  }, [selectedIndividualCandidate, candidateMode, selectedMultiCandidates]);
+  }, [selectedIndividualCandidate]);
 
   const toggleBatchItem = (batchId: string) => {
     setCurrentPage(1);
@@ -300,34 +285,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     );
   };
 
-  const toggleMultiCandidate = (candId: string) => {
-    setCurrentPage(1);
-    setMultiCandidateIds((prev) =>
-      prev.includes(candId) ? prev.filter((id) => id !== candId) : [...prev, candId]
-    );
-  };
-
   const switchCandidateMode = (mode: CandidateMode) => {
     setCandidateMode(mode);
     setCurrentPage(1);
     if (mode === 'ALL') {
       setIndividualCandidateId('');
-      setMultiCandidateIds([]);
       setStatusFilter('ALL');
-    } else if (mode === 'INDIVIDUAL') {
-      setMultiCandidateIds([]);
+    } else {
       setStatusFilter('MARKED');
-      if (fromDate === todayIso && toDate === todayIso) {
-        setFromDate('');
-        setToDate('');
-      }
-    } else if (mode === 'MULTI') {
-      setIndividualCandidateId('');
-      setStatusFilter('MARKED');
-      if (fromDate === todayIso && toDate === todayIso) {
-        setFromDate('');
-        setToDate('');
-      }
     }
   };
 
@@ -366,26 +331,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             cand.name.trim().toLowerCase() ===
             selectedIndividualCandidate.name.trim().toLowerCase();
           if (!sameId && !sameName) return;
-        } else if (candidateMode === 'MULTI') {
-          if (multiCandidateIds.length === 0) return;
-          if (!multiCandidateIds.includes(cand.id)) return;
         } else if (effectiveBatchSet && !effectiveBatchSet.has(cand.batch)) {
           return;
-        }
-
-        if (searchTerms.length > 0) {
-          const candName = cand.name.toLowerCase();
-          const candId = cand.id.toLowerCase();
-          const candBatch = cand.batch.toLowerCase();
-          const cName = center.name.toLowerCase();
-          const matchesAny = searchTerms.some(
-            (term) =>
-              candName.includes(term) ||
-              candId.includes(term) ||
-              candBatch.includes(term) ||
-              cName.includes(term)
-          );
-          if (!matchesAny) return;
         }
 
         datesToScan.forEach((isoDate) => {
@@ -403,6 +350,23 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           }
           if (lockFilter === 'LOCKED' && !locked) return;
           if (lockFilter === 'UNLOCKED' && locked) return;
+
+          if (searchTerms.length > 0) {
+            const candName = cand.name.toLowerCase();
+            const candId = cand.id.toLowerCase();
+            const candBatch = cand.batch.toLowerCase();
+            const cName = center.name.toLowerCase();
+            const st = status.toLowerCase();
+            const matchesAny = searchTerms.some(
+              (term) =>
+                candName.includes(term) ||
+                candId.includes(term) ||
+                candBatch.includes(term) ||
+                cName.includes(term) ||
+                st.includes(term)
+            );
+            if (!matchesAny) return;
+          }
 
           out.push({
             centerId: center.id,
@@ -435,7 +399,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     selectedMonth,
     candidateMode,
     selectedIndividualCandidate,
-    multiCandidateIds,
     effectiveBatchSet,
     searchQuery,
     statusFilter,
@@ -450,7 +413,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     selectedBatchIds,
     candidateMode,
     individualCandidateId,
-    multiCandidateIds,
     statusFilter,
     lockFilter,
     fromDate,
@@ -514,7 +476,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     setBatchSearch('');
     setCandidateMode('ALL');
     setIndividualCandidateId('');
-    setMultiCandidateIds([]);
     setStatusFilter('ALL');
     setLockFilter('ALL');
     setFromDate(todayIso);
@@ -548,9 +509,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     link.href = url;
     const prefix = selectedIndividualCandidate
       ? `attendance-${selectedIndividualCandidate.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
-      : candidateMode === 'MULTI'
-        ? `attendance-selected-${multiCandidateIds.length}-candidates`
-        : 'attendance-all-candidates';
+      : 'attendance-all-candidates';
     link.download = `${prefix}-${fromDate || todayIso}-to-${toDate || todayIso}.csv`;
     link.click();
     URL.revokeObjectURL(url);
@@ -815,7 +774,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
           </div>
         )}
 
-        {/* Candidate Report Mode: All / Individual / Multiple Selected */}
+        {/* Candidate Report Mode: All / Individual */}
         <div className="space-y-2.5 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -843,19 +802,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <User className="w-3.5 h-3.5" />
               Individual Candidate
             </button>
-
-            <button
-              type="button"
-              onClick={() => switchCandidateMode('MULTI')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold border ${
-                candidateMode === 'MULTI'
-                  ? 'bg-amber-600 text-white border-amber-600'
-                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <Check className="w-3.5 h-3.5" />
-              Multiple Selected ({multiCandidateIds.length})
-            </button>
           </div>
 
           {candidateMode === 'INDIVIDUAL' && (
@@ -863,7 +809,10 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               <User className="w-3.5 h-3.5 text-teal-600 absolute left-3 top-2.5 pointer-events-none" />
               <select
                 value={individualCandidateId}
-                onChange={(e) => setIndividualCandidateId(e.target.value)}
+                onChange={(e) => {
+                  setIndividualCandidateId(e.target.value);
+                  setCurrentPage(1);
+                }}
                 className="w-full rounded-lg border border-teal-300 bg-teal-50/40 pl-8 pr-3 py-2 text-xs font-semibold text-slate-800"
               >
                 <option value="">-- Select 1 Candidate --</option>
@@ -873,40 +822,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   </option>
                 ))}
               </select>
-            </div>
-          )}
-
-          {candidateMode === 'MULTI' && (
-            <div className="space-y-2">
-              <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-slate-200 bg-slate-50">
-                {batchFilteredCandidates.map((c) => {
-                  const selected = multiCandidateIds.includes(c.id);
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => toggleMultiCandidate(c.id)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold border transition-colors ${
-                        selected
-                          ? 'bg-amber-600 text-white border-amber-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                      }`}
-                    >
-                      {selected && <Check className="w-3 h-3" />}
-                      <span>{c.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {multiCandidateIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setMultiCandidateIds([])}
-                  className="text-xs font-semibold text-slate-600 hover:text-slate-900 underline"
-                >
-                  Clear selected candidates
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -999,7 +914,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
         </div>
       </div>
 
-      {/* Table Search + Report Table (no Report column) */}
+      {/* Live Table Search + Report Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
         <div className="no-print px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
           <div className="relative flex-1 min-w-[240px] max-w-lg">
@@ -1007,14 +922,20 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search 1 or multiple names (comma separated: BALAJI R, KARTHIK R)..."
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Type any letter to search candidate, batch, or center..."
               className="w-full rounded-lg border border-slate-300 bg-slate-50 focus:bg-white pl-9 pr-8 py-2 text-xs font-medium outline-none focus:border-teal-500"
             />
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setCurrentPage(1);
+                }}
                 aria-label="Clear search"
                 className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-700"
               >
@@ -1054,9 +975,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                       {candidateMode === 'INDIVIDUAL' && !individualCandidateId
                         ? 'Select a candidate from the dropdown above to view their report.'
-                        : candidateMode === 'MULTI' && multiCandidateIds.length === 0
-                          ? 'Click one or more candidates above to view their combined report.'
-                          : 'No records match the selected filters or search.'}
+                        : 'No records match the selected filters or search.'}
                     </td>
                   </tr>
                 ) : (
