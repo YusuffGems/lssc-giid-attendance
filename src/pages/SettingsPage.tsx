@@ -23,6 +23,7 @@ import {
 import { ClearAttendanceRange } from '../App';
 import { getCurrentGpsPosition } from '../utils/geo';
 import { toIsoDate } from '../utils/dates';
+import { FirebaseStorageCard } from '../components/FirebaseStorageCard';
 
 interface SettingsPageProps {
   settings: OrganizationSettings;
@@ -441,6 +442,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           )}
         </div>
       </section>
+
+      <FirebaseStorageCard projectId="lssc-giid-attendance" quotaGb={10} />
 
       <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
         <h2 className="text-base font-bold text-slate-900">Backup &amp; Restore</h2>
