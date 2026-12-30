@@ -168,12 +168,21 @@ export const App: React.FC = () => {
     setSyncState('syncing');
     const centersRes = await loadCentersFromCloud();
     setCenters(centersRes.centers);
-    const currentCenter =
-      centersRes.centers.find((c) => c.id === selectedCenterId) ?? DEFAULT_CENTER;
 
-    const cached = readCachedRegister(selectedCenterId);
+    const resolvedCenterId = centersRes.centers.some((c) => c.id === selectedCenterId)
+      ? selectedCenterId
+      : centersRes.centers[0]?.id ?? DEFAULT_CENTER.id;
+
+    if (resolvedCenterId !== selectedCenterId) {
+      setSelectedCenterId(resolvedCenterId);
+    }
+
+    const currentCenter =
+      centersRes.centers.find((c) => c.id === resolvedCenterId) ?? DEFAULT_CENTER;
+
+    const cached = readCachedRegister(resolvedCenterId);
     const current = latestStateRef.current;
-    const regRes = await loadRegisterFromCloud(selectedCenterId, currentCenter.name);
+    const regRes = await loadRegisterFromCloud(resolvedCenterId, currentCenter.name);
 
     const nextSettings: OrganizationSettings = {
       ...regRes.settings,
@@ -183,7 +192,6 @@ export const App: React.FC = () => {
     const nextCandidates =
       regRes.candidates.length > 0 || regRes.synced ? regRes.candidates : current.candidates;
 
-    // When synced with Firestore, treat cloud as authoritative so stale local cache never overrides it
     const nextAttendance: AttendanceMap = regRes.synced
       ? { ...regRes.attendance }
       : { ...(cached?.attendance ?? {}), ...current.attendance, ...regRes.attendance };
@@ -192,13 +200,14 @@ export const App: React.FC = () => {
       ? { ...regRes.batchLocks }
       : { ...(cached?.batchLocks ?? {}), ...current.batchLocks, ...regRes.batchLocks };
 
+    skipNextMetaSaveRef.current = true;
     setSettings(nextSettings);
     setBatches(nextBatches);
     setCandidates(nextCandidates);
     setAttendance(nextAttendance);
     setBatchLocks(nextLocks);
-    writeStoredLocks(selectedCenterId, nextLocks);
-    writeCachedRegister(selectedCenterId, {
+    writeStoredLocks(resolvedCenterId, nextLocks);
+    writeCachedRegister(resolvedCenterId, {
       settings: nextSettings,
       batches: nextBatches,
       candidates: nextCandidates,
@@ -269,7 +278,6 @@ export const App: React.FC = () => {
       const nextCandidates =
         res.candidates.length > 0 || res.synced ? res.candidates : current.candidates;
 
-      // Cloud snapshot overrides local state when synced so all devices match
       const nextAttendance: AttendanceMap = res.synced
         ? { ...res.attendance }
         : {
@@ -642,6 +650,36 @@ export const App: React.FC = () => {
     { id: 'settings', label: 'Settings', short: 'Settings', icon: <Settings className="w-5 h-5" /> }
   ];
 
+  const syncButtonNode = (
+    <button
+      type="button"
+      onClick={() => void syncCenterNow()}
+      title="Sync Now"
+      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition-colors ${
+        syncState === 'synced'
+          ? 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100'
+          : syncState === 'syncing'
+            ? 'bg-sky-50 text-sky-700 border-sky-200'
+            : 'bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100'
+      }`}
+    >
+      {syncState === 'synced' ? (
+        <Cloud className="w-3.5 h-3.5" />
+      ) : syncState === 'syncing' ? (
+        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+      ) : (
+        <CloudOff className="w-3.5 h-3.5" />
+      )}
+      <span>
+        {syncState === 'synced'
+          ? 'Synced'
+          : syncState === 'syncing'
+            ? 'Syncing...'
+            : 'Retry Sync'}
+      </span>
+    </button>
+  );
+
   return (
     <div className="min-h-screen flex bg-slate-100">
       <aside className="no-print hidden lg:flex flex-col w-64 shrink-0 bg-slatebrand-900 text-slate-100 p-4 gap-4 sticky top-0 h-screen">
@@ -801,34 +839,8 @@ export const App: React.FC = () => {
               >
                 <Plus className="w-3.5 h-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={() => void syncCenterNow()}
-                title="Sync Now"
-                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold border transition-colors ${
-                  syncState === 'synced'
-                    ? 'bg-teal-50 text-teal-700 border-teal-200'
-                    : syncState === 'syncing'
-                      ? 'bg-sky-50 text-sky-700 border-sky-200'
-                      : 'bg-amber-50 text-amber-700 border-amber-200'
-                }`}
-              >
-                {syncState === 'synced' ? (
-                  <Cloud className="w-3.5 h-3.5" />
-                ) : syncState === 'syncing' ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <CloudOff className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {syncState === 'synced'
-                    ? 'Sync'
-                    : syncState === 'syncing'
-                      ? '...'
-                      : 'Retry'}
-                </span>
-              </button>
             </div>
+            {syncButtonNode}
             <div className="lg:hidden shrink-0">
               <InstallAppButton compact />
             </div>
