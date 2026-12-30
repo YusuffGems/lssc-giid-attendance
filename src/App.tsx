@@ -183,38 +183,29 @@ export const App: React.FC = () => {
     const nextCandidates =
       regRes.candidates.length > 0 || regRes.synced ? regRes.candidates : current.candidates;
 
-    const mergedAttendance: AttendanceMap = regRes.synced
-      ? { ...(cached?.attendance ?? {}), ...regRes.attendance }
+    // When synced with Firestore, treat cloud as authoritative so stale local cache never overrides it
+    const nextAttendance: AttendanceMap = regRes.synced
+      ? { ...regRes.attendance }
       : { ...(cached?.attendance ?? {}), ...current.attendance, ...regRes.attendance };
 
-    const mergedLocks: BatchLockMap = regRes.synced
-      ? { ...(cached?.batchLocks ?? {}), ...regRes.batchLocks }
+    const nextLocks: BatchLockMap = regRes.synced
+      ? { ...regRes.batchLocks }
       : { ...(cached?.batchLocks ?? {}), ...current.batchLocks, ...regRes.batchLocks };
 
     setSettings(nextSettings);
     setBatches(nextBatches);
     setCandidates(nextCandidates);
-    setAttendance(mergedAttendance);
-    setBatchLocks(mergedLocks);
-    writeStoredLocks(selectedCenterId, mergedLocks);
+    setAttendance(nextAttendance);
+    setBatchLocks(nextLocks);
+    writeStoredLocks(selectedCenterId, nextLocks);
     writeCachedRegister(selectedCenterId, {
       settings: nextSettings,
       batches: nextBatches,
       candidates: nextCandidates,
-      attendance: mergedAttendance,
-      batchLocks: mergedLocks,
+      attendance: nextAttendance,
+      batchLocks: nextLocks,
       updatedAt: new Date().toISOString()
     });
-
-    if (regRes.synced && Object.keys(mergedAttendance).length > 0) {
-      await saveRegisterToCloud(selectedCenterId, {
-        settings: nextSettings,
-        batches: nextBatches,
-        candidates: nextCandidates,
-        attendance: mergedAttendance,
-        batchLocks: mergedLocks
-      });
-    }
 
     setSyncState(centersRes.synced && regRes.synced ? 'synced' : 'offline');
   }, [selectedCenterId]);
@@ -278,22 +269,17 @@ export const App: React.FC = () => {
       const nextCandidates =
         res.candidates.length > 0 || res.synced ? res.candidates : current.candidates;
 
-      const mergedAttendance: AttendanceMap = res.synced
-        ? {
-            ...(latestCache?.attendance ?? {}),
-            ...res.attendance
-          }
+      // Cloud snapshot overrides local state when synced so all devices match
+      const nextAttendance: AttendanceMap = res.synced
+        ? { ...res.attendance }
         : {
             ...(latestCache?.attendance ?? {}),
             ...current.attendance,
             ...res.attendance
           };
 
-      const mergedLocks: BatchLockMap = res.synced
-        ? {
-            ...(latestCache?.batchLocks ?? {}),
-            ...res.batchLocks
-          }
+      const nextLocks: BatchLockMap = res.synced
+        ? { ...res.batchLocks }
         : {
             ...(latestCache?.batchLocks ?? {}),
             ...current.batchLocks,
@@ -303,15 +289,15 @@ export const App: React.FC = () => {
       setSettings(nextSettings);
       setBatches(nextBatches);
       setCandidates(nextCandidates);
-      setAttendance(mergedAttendance);
-      setBatchLocks(mergedLocks);
-      writeStoredLocks(selectedCenterId, mergedLocks);
+      setAttendance(nextAttendance);
+      setBatchLocks(nextLocks);
+      writeStoredLocks(selectedCenterId, nextLocks);
       writeCachedRegister(selectedCenterId, {
         settings: nextSettings,
         batches: nextBatches,
         candidates: nextCandidates,
-        attendance: mergedAttendance,
-        batchLocks: mergedLocks,
+        attendance: nextAttendance,
+        batchLocks: nextLocks,
         updatedAt: new Date().toISOString()
       });
 
@@ -794,12 +780,12 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="flex lg:hidden items-center gap-1">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+            <div className="flex lg:hidden items-center gap-1.5">
               <select
                 value={selectedCenterId}
                 onChange={(e) => setSelectedCenterId(e.target.value)}
-                className="rounded-lg bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold px-2 py-1.5"
+                className="rounded-lg bg-slate-100 border border-slate-300 text-slate-800 text-xs font-semibold px-2 py-1.5 max-w-[130px]"
               >
                 {centers.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -814,6 +800,33 @@ export const App: React.FC = () => {
                 className="p-1.5 rounded-lg bg-teal-600 text-white"
               >
                 <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void syncCenterNow()}
+                title="Sync Now"
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-semibold border transition-colors ${
+                  syncState === 'synced'
+                    ? 'bg-teal-50 text-teal-700 border-teal-200'
+                    : syncState === 'syncing'
+                      ? 'bg-sky-50 text-sky-700 border-sky-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                }`}
+              >
+                {syncState === 'synced' ? (
+                  <Cloud className="w-3.5 h-3.5" />
+                ) : syncState === 'syncing' ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CloudOff className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {syncState === 'synced'
+                    ? 'Sync'
+                    : syncState === 'syncing'
+                      ? '...'
+                      : 'Retry'}
+                </span>
               </button>
             </div>
             <div className="lg:hidden shrink-0">
