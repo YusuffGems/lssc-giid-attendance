@@ -116,12 +116,18 @@ export function subscribeToCenters(
   return onSnapshot(
     getCentersIndexRef(),
     (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists()) {
+        onUpdate([DEFAULT_CENTER], true);
+        return;
+      }
       const data = snap.data();
       const list = Array.isArray(data.centers) ? (data.centers as CenterRecord[]) : [];
-      if (list.length > 0) onUpdate(list, true);
+      onUpdate(list.length > 0 ? list : [DEFAULT_CENTER], true);
     },
-    (err) => console.error('Centers live sync error:', err)
+    (err) => {
+      console.error('Centers live sync error:', err);
+      onUpdate([DEFAULT_CENTER], false);
+    }
   );
 }
 

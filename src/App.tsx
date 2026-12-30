@@ -166,6 +166,7 @@ export const App: React.FC = () => {
 
   const syncCenterNow = useCallback(async () => {
     setSyncState('syncing');
+    setGpsError('');
     const centersRes = await loadCentersFromCloud();
     setCenters(centersRes.centers);
 
@@ -192,12 +193,13 @@ export const App: React.FC = () => {
     const nextCandidates =
       regRes.candidates.length > 0 || regRes.synced ? regRes.candidates : current.candidates;
 
+    // Merge local offline records into cloud when manual Sync runs so Chrome pushes its earlier locks
     const nextAttendance: AttendanceMap = regRes.synced
-      ? { ...regRes.attendance }
+      ? { ...(cached?.attendance ?? {}), ...current.attendance, ...regRes.attendance }
       : { ...(cached?.attendance ?? {}), ...current.attendance, ...regRes.attendance };
 
     const nextLocks: BatchLockMap = regRes.synced
-      ? { ...regRes.batchLocks }
+      ? { ...(cached?.batchLocks ?? {}), ...current.batchLocks, ...regRes.batchLocks }
       : { ...(cached?.batchLocks ?? {}), ...current.batchLocks, ...regRes.batchLocks };
 
     skipNextMetaSaveRef.current = true;
@@ -215,6 +217,19 @@ export const App: React.FC = () => {
       batchLocks: nextLocks,
       updatedAt: new Date().toISOString()
     });
+
+    if (
+      regRes.synced &&
+      (Object.keys(nextAttendance).length > 0 || Object.keys(nextLocks).length > 0)
+    ) {
+      await saveRegisterToCloud(resolvedCenterId, {
+        settings: nextSettings,
+        batches: nextBatches,
+        candidates: nextCandidates,
+        attendance: nextAttendance,
+        batchLocks: nextLocks
+      });
+    }
 
     setSyncState(centersRes.synced && regRes.synced ? 'synced' : 'offline');
   }, [selectedCenterId]);
@@ -556,7 +571,15 @@ export const App: React.FC = () => {
       attendance: current.attendance,
       batchLocks: nextLocks
     });
-    setSyncState(okEntry || okFull ? 'synced' : 'offline');
+
+    if (!okEntry && !okFull) {
+      setSyncState('offline');
+      setGpsError(
+        'Saved locally only — Firestore sync failed. Check Console (F12) and click Retry Sync.'
+      );
+      return;
+    }
+    setSyncState('synced');
   };
 
   const handleAddBatch = (name: string, label: string) => {

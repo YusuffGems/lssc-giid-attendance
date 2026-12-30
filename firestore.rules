@@ -1,6 +1,11 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    match /lssc_attendance/{docId} {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+
     match /centers/{centerId} {
       allow read, create, update: if true;
       allow delete: if false;
