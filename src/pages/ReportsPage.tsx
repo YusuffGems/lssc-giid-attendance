@@ -1136,7 +1136,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                     {rows.map((r, idx) => (
                       <tr
                         key={`print-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
-                        className="hidden print:table-row"
+                        className={`hidden print:table-row ${
+                          r.status === 'L'
+                            ? 'print-leave-row bg-red-100 text-red-950 font-semibold'
+                            : ''
+                        }`}
                       >
                         <td className="px-3 py-1.5 font-mono text-slate-600">{idx + 1}</td>
                         <td className="px-3 py-1.5 font-mono text-slate-700">{r.isoDate}</td>
@@ -1183,6 +1187,22 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      {/* Print-only Signature Sheet */}
+      <div className="hidden print:block mt-8 pt-4 border-t border-slate-300 print-signature-sheet">
+        <div className="grid grid-cols-2 gap-12 text-xs text-slate-800">
+          <div className="pt-12 border-b border-slate-700 pb-2">
+            <p className="font-bold">Center Incharge Signature</p>
+            <p className="text-slate-600">
+              {activeCenterObj.inchargeName || 'Moghanna Priya'}
+            </p>
+          </div>
+          <div className="pt-12 border-b border-slate-700 pb-2">
+            <p className="font-bold">Head of Institute Signature</p>
+            <p className="text-slate-600">Seal &amp; Date</p>
+          </div>
+        </div>
       </div>
     </div>
   );

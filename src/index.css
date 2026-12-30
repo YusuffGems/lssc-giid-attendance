@@ -14,5 +14,35 @@ button, select, input {
 }
 
 @media print {
-  .no-print { display: none !important; }
+  .no-print,
+  header,
+  aside,
+  nav {
+    display: none !important;
+  }
+
+  body,
+  main {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  tr.print-leave-row,
+  tr.print-leave-row td {
+    background-color: #fee2e2 !important;
+    color: #7f1d1d !important;
+  }
+
+  tr.print-leave-row td:nth-child(6) {
+    font-weight: 700 !important;
+    color: #b91c1c !important;
+  }
+
+  .print-signature-sheet {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }
