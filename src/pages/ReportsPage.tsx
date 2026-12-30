@@ -600,14 +600,29 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   return (
     <div className="space-y-4">
       <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-3">
-        <h1 className="text-lg font-extrabold text-slate-900">
-          {settings.orgName} — {reportScopeLabel}
-        </h1>
-        <p className="text-xs text-slate-700 mt-1">
-          Date: {activeRangeLabel} &middot; Batches: {batchLabelText} &middot; P: {summary.p} | A:{' '}
-          {summary.a} | L: {summary.l} | Attendance: {summary.pct}%
-        </p>
-        <p className="text-xs text-slate-700 mt-0.5">{headerCentersSummary}</p>
+        <div className="flex items-center gap-3">
+          {settings.logoDataUrl ? (
+            <img
+              src={settings.logoDataUrl}
+              alt={`${settings.orgName} logo`}
+              className="w-12 h-12 object-contain rounded-lg border border-slate-200 p-0.5 shrink-0"
+            />
+          ) : (
+            <div className="w-12 h-12 rounded-lg bg-teal-700 text-white font-black text-xs flex items-center justify-center shrink-0">
+              LSSC
+            </div>
+          )}
+          <div className="min-w-0">
+            <h1 className="text-lg font-extrabold text-slate-900">
+              {settings.orgName} — {reportScopeLabel}
+            </h1>
+            <p className="text-xs text-slate-700 mt-0.5">
+              Date: {activeRangeLabel} &middot; Batches: {batchLabelText} &middot; P: {summary.p} | A:{' '}
+              {summary.a} | L: {summary.l} | Attendance: {summary.pct}%
+            </p>
+            <p className="text-xs text-slate-700 mt-0.5">{headerCentersSummary}</p>
+          </div>
+        </div>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
