@@ -46,3 +46,11 @@ button, select, input {
     page-break-inside: avoid;
   }
 }
+tr.print-date-header,
+  tr.print-date-header td {
+    background-color: #0f766e !important;
+    color: #ffffff !important;
+    font-weight: 700 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }

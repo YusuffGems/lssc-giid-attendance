@@ -101,6 +101,20 @@ function writeCachedBundle(centerId: string, bundle: CenterReportBundle): void {
   }
 }
 
+function formatDateBanner(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  if (!y || !m || !d) return isoDate;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const label = dt.toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC'
+  });
+  return `${label} (${isoDate})`;
+}
+
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   year,
   selectedMonth,
@@ -494,6 +508,19 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     return { total: rows.length, p, a, l, u, lockedCount, pct };
   }, [rows]);
 
+  const dateStatsMap = useMemo(() => {
+    const map = new Map<string, { total: number; p: number; a: number; l: number }>();
+    rows.forEach((r) => {
+      const cur = map.get(r.isoDate) ?? { total: 0, p: 0, a: 0, l: 0 };
+      cur.total += 1;
+      if (r.status === 'P') cur.p += 1;
+      else if (r.status === 'A') cur.a += 1;
+      else if (r.status === 'L') cur.l += 1;
+      map.set(r.isoDate, cur);
+    });
+    return map;
+  }, [rows]);
+
   const headerCentersSummary = useMemo(
     () =>
       sourceBundles
@@ -596,6 +623,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
     }
   };
+
+  let lastScreenDate = '';
+  let lastPrintDate = '';
 
   return (
     <div className="space-y-4">
@@ -1109,63 +1139,107 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                   </tr>
                 ) : (
                   <>
-                    {paginatedRows.map((r, idx) => (
-                      <tr
-                        key={`${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
-                        className="print:hidden hover:bg-slate-50/70"
-                      >
-                        <td className="px-3 py-2 font-mono font-semibold text-slate-500">
-                          {startIndex + idx + 1}
-                        </td>
-                        <td className="px-3 py-2 font-mono text-slate-700">{r.isoDate}</td>
-                        <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
-                        <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
-                        <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
-                        <td className="px-3 py-2">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full font-bold ${
-                              r.status === 'P'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : r.status === 'A'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : r.status === 'L'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-slate-100 text-slate-500'
+                    {paginatedRows.map((r, idx) => {
+                      const showDateBanner = r.isoDate !== lastScreenDate;
+                      lastScreenDate = r.isoDate;
+                      const stats = dateStatsMap.get(r.isoDate);
+
+                      return (
+                        <React.Fragment key={`screen-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}>
+                          {showDateBanner && (
+                            <tr className="print:hidden bg-teal-50 border-y border-teal-200">
+                              <td colSpan={7} className="px-3 py-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-2 rounded-md bg-teal-700 px-2.5 py-1 text-xs font-extrabold text-white">
+                                    {formatDateBanner(r.isoDate)}
+                                  </span>
+                                  {stats && (
+                                    <span className="text-[11px] font-bold text-teal-900">
+                                      Rows: {stats.total} · P: {stats.p} · A: {stats.a} · L: {stats.l}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                          <tr className="print:hidden hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-mono font-semibold text-slate-500">
+                              {startIndex + idx + 1}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span className="inline-flex rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-800">
+                                {r.isoDate}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
+                            <td className="px-3 py-2 text-slate-700">{r.batchId}</td>
+                            <td className="px-3 py-2 font-medium text-slate-900">{r.candidateName}</td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-full font-bold ${
+                                  r.status === 'P'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : r.status === 'A'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : r.status === 'L'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-slate-100 text-slate-500'
+                                }`}
+                              >
+                                {r.status}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2">
+                              {r.locked ? (
+                                <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">
+                                  <Lock className="w-3.5 h-3.5" /> Locked
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Open</span>
+                              )}
+                            </td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {rows.map((r, idx) => {
+                      const showDateBanner = r.isoDate !== lastPrintDate;
+                      lastPrintDate = r.isoDate;
+                      const stats = dateStatsMap.get(r.isoDate);
+
+                      return (
+                        <React.Fragment key={`print-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}>
+                          {showDateBanner && (
+                            <tr className="hidden print:table-row print-date-header">
+                              <td colSpan={7} className="px-3 py-1.5 text-xs">
+                                {formatDateBanner(r.isoDate)}
+                                {stats
+                                  ? `  —  Total: ${stats.total} | P: ${stats.p} | A: ${stats.a} | L: ${stats.l}`
+                                  : ''}
+                              </td>
+                            </tr>
+                          )}
+                          <tr
+                            className={`hidden print:table-row ${
+                              r.status === 'L'
+                                ? 'print-leave-row bg-red-100 text-red-950 font-semibold'
+                                : ''
                             }`}
                           >
-                            {r.status}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2">
-                          {r.locked ? (
-                            <span className="inline-flex items-center gap-1 text-teal-700 font-semibold">
-                              <Lock className="w-3.5 h-3.5" /> Locked
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">Open</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-
-                    {rows.map((r, idx) => (
-                      <tr
-                        key={`print-${r.centerId}-${r.candidateId}-${r.isoDate}-${idx}`}
-                        className={`hidden print:table-row ${
-                          r.status === 'L'
-                            ? 'print-leave-row bg-red-100 text-red-950 font-semibold'
-                            : ''
-                        }`}
-                      >
-                        <td className="px-3 py-1.5 font-mono text-slate-600">{idx + 1}</td>
-                        <td className="px-3 py-1.5 font-mono text-slate-700">{r.isoDate}</td>
-                        <td className="px-3 py-1.5 font-semibold text-slate-900">{r.centerName}</td>
-                        <td className="px-3 py-1.5 text-slate-700">{r.batchId}</td>
-                        <td className="px-3 py-1.5 font-medium text-slate-900">{r.candidateName}</td>
-                        <td className="px-3 py-1.5 font-bold">{r.status}</td>
-                        <td className="px-3 py-1.5">{r.locked ? 'Locked' : 'Open'}</td>
-                      </tr>
-                    ))}
+                            <td className="px-3 py-1.5 font-mono text-slate-600">{idx + 1}</td>
+                            <td className="px-3 py-1.5 font-mono font-bold text-slate-900">
+                              {r.isoDate}
+                            </td>
+                            <td className="px-3 py-1.5 font-semibold text-slate-900">{r.centerName}</td>
+                            <td className="px-3 py-1.5 text-slate-700">{r.batchId}</td>
+                            <td className="px-3 py-1.5 font-medium text-slate-900">{r.candidateName}</td>
+                            <td className="px-3 py-1.5 font-bold">{r.status}</td>
+                            <td className="px-3 py-1.5">{r.locked ? 'Locked' : 'Open'}</td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })}
                   </>
                 )}
               </tbody>
