@@ -30,6 +30,15 @@ button, select, input {
     print-color-adjust: exact !important;
   }
 
+  tr.print-date-header,
+  tr.print-date-header td {
+    background-color: #0f766e !important;
+    color: #ffffff !important;
+    font-weight: 700 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
   tr.print-leave-row,
   tr.print-leave-row td {
     background-color: #fee2e2 !important;
@@ -46,11 +55,3 @@ button, select, input {
     page-break-inside: avoid;
   }
 }
-tr.print-date-header,
-  tr.print-date-header td {
-    background-color: #0f766e !important;
-    color: #ffffff !important;
-    font-weight: 700 !important;
-    break-after: avoid;
-    page-break-after: avoid;
-  }

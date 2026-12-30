@@ -101,18 +101,24 @@ function writeCachedBundle(centerId: string, bundle: CenterReportBundle): void {
   }
 }
 
+function formatDateDmy(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const [y, m, d] = parts;
+  if (!y || !m || !d) return isoDate;
+  return `${d.padStart(2, '0')}-${m.padStart(2, '0')}-${y}`;
+}
+
 function formatDateBanner(isoDate: string): string {
   const [y, m, d] = isoDate.split('-').map(Number);
-  if (!y || !m || !d) return isoDate;
+  const dmy = formatDateDmy(isoDate);
+  if (!y || !m || !d) return dmy;
   const dt = new Date(Date.UTC(y, m - 1, d));
-  const label = dt.toLocaleDateString('en-IN', {
+  const weekday = dt.toLocaleDateString('en-IN', {
     weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
     timeZone: 'UTC'
   });
-  return `${label} (${isoDate})`;
+  return `${weekday}, ${dmy}`;
 }
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
@@ -561,8 +567,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   };
 
   const activeRangeLabel = customRangeActive
-    ? `${fromDate || 'Start'} → ${toDate || 'End'}`
-    : `Today (${todayIso})`;
+    ? `${fromDate ? formatDateDmy(fromDate) : 'Start'} → ${toDate ? formatDateDmy(toDate) : 'End'}`
+    : `Today (${formatDateDmy(todayIso)})`;
 
   const handleExportCsv = () => {
     const metaLines = selectedIndividualCandidate
@@ -579,7 +585,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
       ...metaLines,
       headers.join(','),
       ...rows.map((r, idx) =>
-        [idx + 1, r.isoDate, r.centerName, r.batchId, r.candidateName, r.status, r.locked ? 'YES' : 'NO']
+        [
+          idx + 1,
+          formatDateDmy(r.isoDate),
+          r.centerName,
+          r.batchId,
+          r.candidateName,
+          r.status,
+          r.locked ? 'YES' : 'NO'
+        ]
           .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
           .join(',')
       )
@@ -733,7 +747,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               }}
               className="rounded-lg bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-1 text-xs font-semibold"
             >
-              Same Day ({todayIso})
+              Same Day ({formatDateDmy(todayIso)})
             </button>
             <button
               type="button"
@@ -1168,7 +1182,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                             </td>
                             <td className="px-3 py-2">
                               <span className="inline-flex rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-800">
-                                {r.isoDate}
+                                {formatDateDmy(r.isoDate)}
                               </span>
                             </td>
                             <td className="px-3 py-2 font-semibold text-slate-900">{r.centerName}</td>
@@ -1229,7 +1243,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                           >
                             <td className="px-3 py-1.5 font-mono text-slate-600">{idx + 1}</td>
                             <td className="px-3 py-1.5 font-mono font-bold text-slate-900">
-                              {r.isoDate}
+                              {formatDateDmy(r.isoDate)}
                             </td>
                             <td className="px-3 py-1.5 font-semibold text-slate-900">{r.centerName}</td>
                             <td className="px-3 py-1.5 text-slate-700">{r.batchId}</td>
